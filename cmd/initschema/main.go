@@ -52,6 +52,9 @@ var migrations = []string{
 	"32_p0_password.sql",
 	"33_p2_migration.sql",
 	"34_p3_migration.sql",
+	// 幂等商品种子：修复运行库 product 被覆盖成单一免费档的问题。
+	// 表名带 aqicloud_shop. 库前缀（normalizeSQL 会剔除 USE 语句）。
+	"35_product_seed.sql",
 }
 
 // migrationLedgerDB holds schema_migrations. All migrations share one connection,

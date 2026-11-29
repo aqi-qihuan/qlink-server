@@ -22,7 +22,7 @@
 --   docker exec -i shortlink-mysql mysql -uroot -p"$MYSQL_PWD" \
 --     --default-character-set=utf8mb4 aqicloud_shop < sql/35_product_seed.sql
 
-INSERT INTO `product`
+INSERT INTO `aqicloud_shop`.`product`
   (`id`, `title`, `detail`, `img`, `level`, `old_amount`, `amount`, `plugin_type`,
    `day_times`, `total_times`, `valid_day`)
 VALUES

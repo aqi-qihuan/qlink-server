@@ -103,3 +103,21 @@ func TestMigrationsOrdered(t *testing.T) {
 		}
 	}
 }
+
+// TestProductSeedMigrationRegistered guards against a regression where the
+// pricing tiers are only seeded manually: running `initschema --fresh` would
+// rebuild the DB with no paid tiers, leaving the pricing page with a single
+// free card. The seed must be part of the ordered migration list.
+func TestProductSeedMigrationRegistered(t *testing.T) {
+	const seed = "35_product_seed.sql"
+	found := false
+	for _, m := range migrations {
+		if m == seed {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("%s not registered in migrations: %v", seed, migrations)
+	}
+}
