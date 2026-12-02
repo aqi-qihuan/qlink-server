@@ -329,6 +329,45 @@ func TestGetDashboard_DefaultRangeAndAssembly(t *testing.T) {
 	assert.Contains(t, cached, `"totalPv":500`)
 }
 
+// TestDailyTrendSQLCastsDateToString guards the ClickHouse UInt32 trap:
+// toYYYYMMDD() returns UInt32 while DashboardTrendVO.Date / VisitTrendVO.DateTimeStr
+// are strings, and clickhouse-go refuses to scan UInt32 into *string. Every
+// daily-trend SELECT must therefore cast dt to String explicitly.
+func TestDailyTrendSQLCastsDateToString(t *testing.T) {
+	var seen []string
+	conn := &fakeCHConn{
+		queryRow: func(q string, args ...any) driver.Row {
+			switch {
+			case contains(q, "count(DISTINCT ip)"):
+				return &fakeRow{row: []any{int64(1), int64(1), int64(1)}}
+			case contains(q, "is_new=1"):
+				return &fakeRow{row: []any{int64(1), int64(1), int64(1)}}
+			default:
+				return emptyRow()
+			}
+		},
+		query: func(q string, args ...any) (driver.Rows, error) {
+			seen = append(seen, q)
+			return newFakeRows([]string{"dt", "pv", "uv", "new_uv", "ip_count"},
+				[]any{"20260929", int64(1), int64(1), int64(1), int64(1)}), nil
+		},
+	}
+	svc := NewVisitStatsService(conn, newDataRedis(t))
+	// Scan errors from column-count mismatch are irrelevant: only the SQL text is under test.
+	_, _ = svc.GetDashboard(1, "", "")
+	_, _ = svc.GetAnalysis(1, "c", "", "")
+	_, _ = svc.Trend(1, "c", "DAY", "", "")
+
+	var trendQueries int
+	for _, q := range seen {
+		if contains(q, "GROUP BY dt") {
+			trendQueries++
+			assert.Contains(t, q, "toString(toYYYYMMDD(start_time)) AS dt", q)
+		}
+	}
+	assert.GreaterOrEqual(t, trendQueries, 2)
+}
+
 func contains(s, sub string) bool {
 	for i := 0; i+len(sub) <= len(s); i++ {
 		if s[i:i+len(sub)] == sub {

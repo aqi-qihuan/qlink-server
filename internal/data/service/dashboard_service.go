@@ -85,7 +85,7 @@ func (s *VisitStatsService) GetDashboard(accountNo int64, startTime, endTime str
 	trendStart := time.Now().AddDate(0, 0, -7).Format("20060102")
 	trendEnd := endTime
 	trendRows, err := s.conn.Query(ctx,
-		`SELECT toYYYYMMDD(start_time) AS dt, toInt64(sum(pv)) AS pv_count, toInt64(sum(uv)) AS uv_count
+		`SELECT toString(toYYYYMMDD(start_time)) AS dt, toInt64(sum(pv)) AS pv_count, toInt64(sum(uv)) AS uv_count
 		 FROM visit_stats WHERE account_no = $1
 		 AND toYYYYMMDD(start_time) BETWEEN $2 AND $3
 		 GROUP BY dt ORDER BY dt ASC`,
@@ -231,7 +231,7 @@ func (s *VisitStatsService) GetAnalysis(accountNo int64, code, startTime, endTim
 
 	// Daily trend
 	trendRows, err := s.conn.Query(ctx,
-		`SELECT toYYYYMMDD(start_time) AS dt,
+		`SELECT toString(toYYYYMMDD(start_time)) AS dt,
 		 toInt64(sum(if(is_new=1, uv, 0))) AS new_uv, toInt64(sum(uv)) AS uv_count,
 		 toInt64(sum(pv)) AS pv_count, toInt64(count(DISTINCT ip)) AS ip_count
 		 FROM visit_stats WHERE account_no = $1 AND code = $2

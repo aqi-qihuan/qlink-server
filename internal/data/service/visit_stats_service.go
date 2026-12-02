@@ -100,7 +100,7 @@ func (s *VisitStatsService) Trend(accountNo int64, code, trendType, startTime, e
 	trendType = strings.ToUpper(trendType)
 	switch trendType {
 	case "DAY":
-		query = `SELECT toYYYYMMDD(start_time) AS dt,
+		query = `SELECT toString(toYYYYMMDD(start_time)) AS dt,
 				 sum(if(is_new = 1, uv, 0)) AS new_uv, sum(uv) AS uv_count,
 				 sum(pv) AS pv_count, count(DISTINCT ip) AS ip_count
 				 FROM visit_stats WHERE account_no = $1 AND code = $2
