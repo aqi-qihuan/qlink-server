@@ -22,12 +22,11 @@ func NewVisitStatsService(conn driver.Conn, rdb *redis.Client) *VisitStatsServic
 }
 
 // PageRecord returns paginated visit records.
-func (s *VisitStatsService) PageRecord(accountNo int64, code string, page, size int) (*vo.VisitRecordPageVO, error) {
+func (s *VisitStatsService) PageRecord(ctx context.Context, accountNo int64, code string, page, size int) (*vo.VisitRecordPageVO, error) {
 	if page*size > 1000 {
 		return nil, fmt.Errorf("query limit exceeded")
 	}
 
-	ctx := context.Background()
 	var total uint64
 	err := s.conn.QueryRow(ctx, "SELECT count(1) FROM visit_stats WHERE account_no = $1 AND code = $2", accountNo, code).Scan(&total)
 	if err != nil {
@@ -67,8 +66,7 @@ func (s *VisitStatsService) PageRecord(accountNo int64, code string, page, size 
 }
 
 // RegionDay returns region distribution for a date range.
-func (s *VisitStatsService) RegionDay(accountNo int64, code, startTime, endTime string) ([]vo.RegionDayVO, error) {
-	ctx := context.Background()
+func (s *VisitStatsService) RegionDay(ctx context.Context, accountNo int64, code, startTime, endTime string) ([]vo.RegionDayVO, error) {
 	rows, err := s.conn.Query(ctx,
 		`SELECT province, city, sum(pv) AS pv_count, sum(uv) AS uv_count, count(DISTINCT ip) AS ip_count
 		 FROM visit_stats WHERE account_no = $1 AND code = $2
@@ -92,10 +90,9 @@ func (s *VisitStatsService) RegionDay(accountNo int64, code, startTime, endTime 
 }
 
 // Trend returns visit trend data with DAY/HOUR/MINUTE granularity.
-func (s *VisitStatsService) Trend(accountNo int64, code, trendType, startTime, endTime string) ([]vo.VisitTrendVO, error) {
+func (s *VisitStatsService) Trend(ctx context.Context, accountNo int64, code, trendType, startTime, endTime string) ([]vo.VisitTrendVO, error) {
 	var query string
 	var args []any
-	ctx := context.Background()
 
 	trendType = strings.ToUpper(trendType)
 	switch trendType {
@@ -153,17 +150,16 @@ func (s *VisitStatsService) Trend(accountNo int64, code, trendType, startTime, e
 }
 
 // FrequentIP returns top IPs by visit count.
-func (s *VisitStatsService) FrequentIP(accountNo int64, code string) ([]vo.FrequentItemVO, error) {
-	return s.frequentQuery(accountNo, code, "ip")
+func (s *VisitStatsService) FrequentIP(ctx context.Context, accountNo int64, code string) ([]vo.FrequentItemVO, error) {
+	return s.frequentQuery(ctx, accountNo, code, "ip")
 }
 
 // FrequentReferer returns top referrers by visit count.
-func (s *VisitStatsService) FrequentReferer(accountNo int64, code string) ([]vo.RefererItemVO, error) {
+func (s *VisitStatsService) FrequentReferer(ctx context.Context, accountNo int64, code string) ([]vo.RefererItemVO, error) {
 	query := `SELECT referer, sum(pv) AS pv_count FROM visit_stats
 			 WHERE account_no = $1 AND code = $2
 			 GROUP BY referer ORDER BY pv_count DESC LIMIT 10`
 
-	ctx := context.Background()
 	rows, err := s.conn.Query(ctx, query, accountNo, code)
 	if err != nil {
 		return nil, err
@@ -181,13 +177,12 @@ func (s *VisitStatsService) FrequentReferer(accountNo int64, code string) ([]vo.
 	return list, nil
 }
 
-func (s *VisitStatsService) frequentQuery(accountNo int64, code, field string) ([]vo.FrequentItemVO, error) {
+func (s *VisitStatsService) frequentQuery(ctx context.Context, accountNo int64, code, field string) ([]vo.FrequentItemVO, error) {
 	query := fmt.Sprintf(
 		`SELECT %s, sum(pv) AS pv_count FROM visit_stats
 		 WHERE account_no = $1 AND code = $2
 		 GROUP BY %s ORDER BY pv_count DESC LIMIT 10`, field, field)
 
-	ctx := context.Background()
 	rows, err := s.conn.Query(ctx, query, accountNo, code)
 	if err != nil {
 		return nil, err
@@ -207,8 +202,7 @@ func (s *VisitStatsService) frequentQuery(accountNo int64, code, field string) (
 
 // DeviceInfo returns device distribution. When field is empty, returns combined
 // {device:[], os:[]} response; otherwise returns a flat array for the given field.
-func (s *VisitStatsService) DeviceInfo(accountNo int64, code, field string) (any, error) {
-	ctx := context.Background()
+func (s *VisitStatsService) DeviceInfo(ctx context.Context, accountNo int64, code, field string) (any, error) {
 
 	if field == "" {
 		// Combined response: frontend expects {device: [{pvCount, deviceType}], os: [{pvCount, os}]}

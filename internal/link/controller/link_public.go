@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"context"
 	"net/http"
 	"time"
 
@@ -88,7 +87,7 @@ func (ctrl *LinkPublicController) Preview(c *gin.Context) {
 	// Try Redis cache first
 	cacheKey := constant.FormatShortLinkCacheKey(code)
 	if ctrl.rdb != nil {
-		cached, err := ctrl.rdb.HGetAll(context.Background(), cacheKey).Result()
+		cached, err := ctrl.rdb.HGetAll(c.Request.Context(), cacheKey).Result()
 		if err == nil && len(cached) > 0 {
 			// nf=1 is the negative placeholder written by Dispatch while an
 			// async create is in flight; treat it as not found, same as del=1.

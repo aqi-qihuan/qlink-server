@@ -143,7 +143,7 @@ func TestPageRecord_QueryLimit(t *testing.T) {
 	}
 	svc := NewVisitStatsService(conn, nil)
 
-	_, err := svc.PageRecord(1, "a3z3JYk0", 101, 10) // 101*10 > 1000
+	_, err := svc.PageRecord(context.Background(), 1, "a3z3JYk0", 101, 10) // 101*10 > 1000
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "query limit exceeded")
 }
@@ -167,7 +167,7 @@ func TestPageRecord_Pagination(t *testing.T) {
 	}
 	svc := NewVisitStatsService(conn, nil)
 
-	page, err := svc.PageRecord(100, "a3z3JYk0", 3, 10)
+	page, err := svc.PageRecord(context.Background(), 100, "a3z3JYk0", 3, 10)
 	require.NoError(t, err)
 
 	assert.Equal(t, int64(25), page.Total)
@@ -189,7 +189,7 @@ func TestTrend_UnsupportedType(t *testing.T) {
 	}}
 	svc := NewVisitStatsService(conn, nil)
 
-	_, err := svc.Trend(1, "c1", "SECOND", "20260901", "20260930")
+	_, err := svc.Trend(context.Background(), 1, "c1", "SECOND", "20260901", "20260930")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported trend type")
 }
@@ -202,7 +202,7 @@ func TestDeviceInfo_UnsupportedField(t *testing.T) {
 	}}
 	svc := NewVisitStatsService(conn, nil)
 
-	_, err := svc.DeviceInfo(1, "c1", "gpu")
+	_, err := svc.DeviceInfo(context.Background(), 1, "c1", "gpu")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported device field")
 }
@@ -228,7 +228,7 @@ func TestDeviceInfo_Combined(t *testing.T) {
 	}
 	svc := NewVisitStatsService(conn, nil)
 
-	res, err := svc.DeviceInfo(1, "c1", "")
+	res, err := svc.DeviceInfo(context.Background(), 1, "c1", "")
 	require.NoError(t, err)
 
 	combined, ok := res.(*vo.DeviceInfoResponseVO)
@@ -259,7 +259,7 @@ func TestGetDashboard_CacheHit(t *testing.T) {
 	cached := `{"totalPv":100,"totalUv":42,"totalIpCount":9,"todayPv":7,"todayUv":3,"todayNewUv":1,"topLinks":[{"code":"a","pvCount":5}]}`
 	require.NoError(t, rdb.Set(context.Background(), "data:dashboard:55:20260901:20260930", cached, 0).Err())
 
-	d, err := svc.GetDashboard(55, "20260901", "20260930")
+	d, err := svc.GetDashboard(context.Background(), 55, "20260901", "20260930")
 	require.NoError(t, err)
 	assert.Equal(t, int64(100), d.TotalPV)
 	assert.Equal(t, int64(42), d.TotalUV)
@@ -301,7 +301,7 @@ func TestGetDashboard_DefaultRangeAndAssembly(t *testing.T) {
 	rdb := newDataRedis(t)
 	svc := NewVisitStatsService(conn, rdb)
 
-	d, err := svc.GetDashboard(55, "", "")
+	d, err := svc.GetDashboard(context.Background(), 55, "", "")
 	require.NoError(t, err)
 
 	// Default range applied: start = 30 days ago, end = today
@@ -354,9 +354,9 @@ func TestDailyTrendSQLCastsDateToString(t *testing.T) {
 	}
 	svc := NewVisitStatsService(conn, newDataRedis(t))
 	// Scan errors from column-count mismatch are irrelevant: only the SQL text is under test.
-	_, _ = svc.GetDashboard(1, "", "")
-	_, _ = svc.GetAnalysis(1, "c", "", "")
-	_, _ = svc.Trend(1, "c", "DAY", "", "")
+	_, _ = svc.GetDashboard(context.Background(), 1, "", "")
+	_, _ = svc.GetAnalysis(context.Background(), 1, "c", "", "")
+	_, _ = svc.Trend(context.Background(), 1, "c", "DAY", "", "")
 
 	var trendQueries int
 	for _, q := range seen {

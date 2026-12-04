@@ -13,8 +13,7 @@ const dashboardCacheTTL = 60 * time.Second
 
 // GetDashboard returns aggregated dashboard stats for a user account.
 // Results are cached in Redis for 60 seconds to reduce ClickHouse load.
-func (s *VisitStatsService) GetDashboard(accountNo int64, startTime, endTime string) (*vo.DashboardVO, error) {
-	ctx := context.Background()
+func (s *VisitStatsService) GetDashboard(ctx context.Context, accountNo int64, startTime, endTime string) (*vo.DashboardVO, error) {
 
 	// Default range: last 30 days — resolved BEFORE the cache key is built,
 	// so an empty-range request caches under its resolved dates
@@ -114,8 +113,7 @@ func (s *VisitStatsService) GetDashboard(accountNo int64, startTime, endTime str
 }
 
 // GetAnalysis returns aggregated analysis for a single short link.
-func (s *VisitStatsService) GetAnalysis(accountNo int64, code, startTime, endTime string) (*vo.AnalysisVO, error) {
-	ctx := context.Background()
+func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, code, startTime, endTime string) (*vo.AnalysisVO, error) {
 
 	if startTime == "" {
 		startTime = time.Now().AddDate(0, 0, -30).Format("20060102")
@@ -253,8 +251,7 @@ func (s *VisitStatsService) GetAnalysis(accountNo int64, code, startTime, endTim
 }
 
 // ExportCSV returns all visit records as CSV content for a code.
-func (s *VisitStatsService) ExportCSV(accountNo int64, code, startTime, endTime string) ([]string, [][]string, error) {
-	ctx := context.Background()
+func (s *VisitStatsService) ExportCSV(ctx context.Context, accountNo int64, code, startTime, endTime string) ([]string, [][]string, error) {
 
 	header := []string{"code", "referer", "visit_time", "is_new", "ip", "province", "city",
 		"browser", "os", "device", "pv", "uv"}
@@ -289,8 +286,7 @@ func (s *VisitStatsService) ExportCSV(accountNo int64, code, startTime, endTime 
 }
 
 // GetGeo returns map-ready geo data (province → pv count).
-func (s *VisitStatsService) GetGeo(accountNo int64, code, startTime, endTime string) ([]vo.GeoVO, error) {
-	ctx := context.Background()
+func (s *VisitStatsService) GetGeo(ctx context.Context, accountNo int64, code, startTime, endTime string) ([]vo.GeoVO, error) {
 
 	if startTime == "" {
 		startTime = time.Now().AddDate(0, 0, -30).Format("20060102")

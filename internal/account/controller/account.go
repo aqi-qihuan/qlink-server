@@ -40,7 +40,7 @@ func (ctrl *AccountController) Register(c *gin.Context) {
 		return
 	}
 
-	if err := ctrl.svc.Register(&req); err != nil {
+	if err := ctrl.svc.Register(c.Request.Context(), &req); err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return
 	}
@@ -77,7 +77,7 @@ func (ctrl *AccountController) Detail(c *gin.Context) {
 		return
 	}
 
-	account, err := ctrl.svc.Detail(loginUser.AccountNo)
+	account, err := ctrl.svc.Detail(c.Request.Context(), loginUser.AccountNo)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return
@@ -158,7 +158,7 @@ func (ctrl *AccountController) Captcha(svc *service.NotifyService) gin.HandlerFu
 
 		// Key = MD5(ip + userAgent)
 		key := util.MD5(c.ClientIP() + c.GetHeader("User-Agent"))
-		if err := svc.SaveCaptcha(key, captcha); err != nil {
+		if err := svc.SaveCaptcha(c.Request.Context(), key, captcha); err != nil {
 			c.String(http.StatusInternalServerError, "save captcha failed")
 			return
 		}
@@ -188,12 +188,12 @@ func (ctrl *AccountController) SendCode(svc *service.NotifyService) gin.HandlerF
 
 		// Validate captcha
 		key := util.MD5(c.ClientIP() + c.GetHeader("User-Agent"))
-		if !svc.ValidateCaptcha(key, req.Captcha) {
+		if !svc.ValidateCaptcha(c.Request.Context(), key, req.Captcha) {
 			response.JSON(c, response.BuildError("captcha is incorrect or expired"))
 			return
 		}
 
-		if err := svc.SendCode(service.SendCodeTypeRegister, req.To); err != nil {
+		if err := svc.SendCode(c.Request.Context(), service.SendCodeTypeRegister, req.To); err != nil {
 			response.JSON(c, response.BuildError(err.Error()))
 			return
 		}
@@ -216,7 +216,7 @@ func (ctrl *AccountController) Update(c *gin.Context) {
 		return
 	}
 
-	if err := ctrl.svc.Update(loginUser.AccountNo, &req); err != nil {
+	if err := ctrl.svc.Update(c.Request.Context(), loginUser.AccountNo, &req); err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return
 	}

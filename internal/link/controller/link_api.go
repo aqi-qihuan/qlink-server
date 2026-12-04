@@ -150,7 +150,7 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 
 	// Step 3: 写入 Redis 缓存
 	if ctrl.rdb != nil {
-		ctx := context.Background()
+		ctx := c.Request.Context()
 		ctrl.rdb.HSet(ctx, cacheKey,
 			"url", shortLink.OriginalUrl,
 			"del", shortLink.Del,
@@ -184,7 +184,7 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 
 	// AB Test routing: if an active AB test exists, redirect to the selected variant
 	if ctrl.abTestService != nil {
-		ctx := context.Background()
+		ctx := c.Request.Context()
 		abURL, _ := ctrl.abTestService.GetVariantForDispatch(ctx, code, c.ClientIP(), c.GetHeader("User-Agent"))
 		if abURL != "" {
 			c.Redirect(http.StatusFound, util.RemoveUrlPrefix(abURL))
@@ -203,7 +203,10 @@ func (ctrl *LinkApiController) sendVisitLog(c *gin.Context, code string, account
 	}
 	// Extract all needed fields from gin.Context BEFORE starting the goroutine.
 	// gin.Context is recycled via sync.Pool after the handler returns, so the
-	// goroutine must NOT reference c. Use context.Background() instead.
+	// goroutine must NOT reference c. WithoutCancel keeps trace/values from the
+	// request but detaches from its cancellation, so the log still lands after
+	// the 302 response is sent.
+	asyncCtx := context.WithoutCancel(c.Request.Context())
 	ip := c.ClientIP()
 	userAgent := c.GetHeader("User-Agent")
 	referer := c.GetHeader("Referer")
@@ -219,8 +222,7 @@ func (ctrl *LinkApiController) sendVisitLog(c *gin.Context, code string, account
 		},
 	}
 	go func() {
-		ctx := context.Background()
-		if err := ctrl.kafka.PublishJSON(ctx, code, logRecord); err != nil {
+		if err := ctrl.kafka.PublishJSON(asyncCtx, code, logRecord); err != nil {
 			log.Printf("[Kafka] publish visit log error: %v", err)
 		}
 	}()

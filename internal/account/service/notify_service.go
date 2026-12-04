@@ -34,30 +34,30 @@ func (s *NotifyService) GenerateCaptcha() string {
 }
 
 // SaveCaptcha stores the captcha in Redis keyed by MD5(ip+userAgent).
-func (s *NotifyService) SaveCaptcha(key, captcha string) error {
-	return s.rdb.Set(context.Background(), CaptchaKeyPrefix+key, captcha, CaptchaTTL).Err()
+func (s *NotifyService) SaveCaptcha(ctx context.Context, key, captcha string) error {
+	return s.rdb.Set(ctx, CaptchaKeyPrefix+key, captcha, CaptchaTTL).Err()
 }
 
 // ValidateCaptcha checks the captcha against Redis cache and deletes it on success.
-func (s *NotifyService) ValidateCaptcha(key, captcha string) bool {
+func (s *NotifyService) ValidateCaptcha(ctx context.Context, key, captcha string) bool {
 	redisKey := CaptchaKeyPrefix + key
-	val, err := s.rdb.Get(context.Background(), redisKey).Result()
+	val, err := s.rdb.Get(ctx, redisKey).Result()
 	if err != nil {
 		return false
 	}
 	if val != captcha {
 		return false
 	}
-	s.rdb.Del(context.Background(), redisKey)
+	s.rdb.Del(ctx, redisKey)
 	return true
 }
 
 // SendCode generates and stores a 6-digit SMS verification code.
-func (s *NotifyService) SendCode(sendCodeType, to string) error {
+func (s *NotifyService) SendCode(ctx context.Context, sendCodeType, to string) error {
 	redisKey := constant.FormatCheckCodeKey(sendCodeType, to)
 
 	// Rate limit check
-	lastSent, err := s.rdb.Get(context.Background(), redisKey+":ts").Int64()
+	lastSent, err := s.rdb.Get(ctx, redisKey+":ts").Int64()
 	if err == nil && time.Now().UnixMilli()-lastSent < CodeRateLimit.Milliseconds() {
 		return fmt.Errorf("please wait %d seconds before requesting again", int(CodeRateLimit.Seconds()))
 	}
@@ -75,9 +75,9 @@ func (s *NotifyService) SendCode(sendCodeType, to string) error {
 	}
 
 	pipe := s.rdb.Pipeline()
-	pipe.Set(context.Background(), redisKey, value, CodeTTL)
-	pipe.Set(context.Background(), redisKey+":ts", time.Now().UnixMilli(), CodeTTL)
-	_, err = pipe.Exec(context.Background())
+	pipe.Set(ctx, redisKey, value, CodeTTL)
+	pipe.Set(ctx, redisKey+":ts", time.Now().UnixMilli(), CodeTTL)
+	_, err = pipe.Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("save code to redis failed: %w", err)
 	}
@@ -88,9 +88,9 @@ func (s *NotifyService) SendCode(sendCodeType, to string) error {
 // Uses GetDel for atomic get-and-delete, preventing code reuse if a
 // plain Del were to fail (e.g. Redis network glitch) and leave the code
 // available for repeated submission.
-func (s *NotifyService) CheckCode(sendCodeType, phone, code string) bool {
+func (s *NotifyService) CheckCode(ctx context.Context, sendCodeType, phone, code string) bool {
 	redisKey := constant.FormatCheckCodeKey(sendCodeType, phone)
-	val, err := s.rdb.GetDel(context.Background(), redisKey).Result()
+	val, err := s.rdb.GetDel(ctx, redisKey).Result()
 	if err != nil {
 		return false
 	}

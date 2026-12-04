@@ -41,7 +41,7 @@ func (ctrl *VisitStatsController) PageRecord(c *gin.Context) {
 		size = 10
 	}
 
-	result, err := ctrl.svc.PageRecord(loginUser.AccountNo, req.Code, page, size)
+	result, err := ctrl.svc.PageRecord(c.Request.Context(), loginUser.AccountNo, req.Code, page, size)
 	if err != nil {
 		response.JSON(c, response.BuildResult(enums.DATA_OUT_OF_LIMIT_SIZE))
 		return
@@ -62,7 +62,7 @@ func (ctrl *VisitStatsController) RegionDay(c *gin.Context) {
 		return
 	}
 
-	result, err := ctrl.svc.RegionDay(loginUser.AccountNo, req.Code, req.StartTime, req.EndTime)
+	result, err := ctrl.svc.RegionDay(c.Request.Context(), loginUser.AccountNo, req.Code, req.StartTime, req.EndTime)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return
@@ -83,7 +83,7 @@ func (ctrl *VisitStatsController) Trend(c *gin.Context) {
 		return
 	}
 
-	result, err := ctrl.svc.Trend(loginUser.AccountNo, req.Code, req.Type, req.StartTime, req.EndTime)
+	result, err := ctrl.svc.Trend(c.Request.Context(), loginUser.AccountNo, req.Code, req.Type, req.StartTime, req.EndTime)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return
@@ -104,7 +104,7 @@ func (ctrl *VisitStatsController) FrequentIP(c *gin.Context) {
 		return
 	}
 
-	result, err := ctrl.svc.FrequentIP(loginUser.AccountNo, req.Code)
+	result, err := ctrl.svc.FrequentIP(c.Request.Context(), loginUser.AccountNo, req.Code)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return
@@ -125,7 +125,7 @@ func (ctrl *VisitStatsController) FrequentReferer(c *gin.Context) {
 		return
 	}
 
-	result, err := ctrl.svc.FrequentReferer(loginUser.AccountNo, req.Code)
+	result, err := ctrl.svc.FrequentReferer(c.Request.Context(), loginUser.AccountNo, req.Code)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return
@@ -146,7 +146,7 @@ func (ctrl *VisitStatsController) DeviceInfo(c *gin.Context) {
 		return
 	}
 
-	result, err := ctrl.svc.DeviceInfo(loginUser.AccountNo, req.Code, req.Field)
+	result, err := ctrl.svc.DeviceInfo(c.Request.Context(), loginUser.AccountNo, req.Code, req.Field)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return
@@ -167,7 +167,7 @@ func (ctrl *VisitStatsController) Dashboard(c *gin.Context) {
 		return
 	}
 
-	result, err := ctrl.svc.GetDashboard(loginUser.AccountNo, req.StartTime, req.EndTime)
+	result, err := ctrl.svc.GetDashboard(c.Request.Context(), loginUser.AccountNo, req.StartTime, req.EndTime)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return
@@ -188,7 +188,7 @@ func (ctrl *VisitStatsController) Analysis(c *gin.Context) {
 		return
 	}
 
-	result, err := ctrl.svc.GetAnalysis(loginUser.AccountNo, req.Code, req.StartTime, req.EndTime)
+	result, err := ctrl.svc.GetAnalysis(c.Request.Context(), loginUser.AccountNo, req.Code, req.StartTime, req.EndTime)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return
@@ -209,7 +209,7 @@ func (ctrl *VisitStatsController) ExportCSV(c *gin.Context) {
 		return
 	}
 
-	header, data, err := ctrl.svc.ExportCSV(loginUser.AccountNo, req.Code, req.StartTime, req.EndTime)
+	header, data, err := ctrl.svc.ExportCSV(c.Request.Context(), loginUser.AccountNo, req.Code, req.StartTime, req.EndTime)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return
@@ -245,7 +245,7 @@ func (ctrl *VisitStatsController) Geo(c *gin.Context) {
 		return
 	}
 
-	result, err := ctrl.svc.GetGeo(loginUser.AccountNo, req.Code, req.StartTime, req.EndTime)
+	result, err := ctrl.svc.GetGeo(c.Request.Context(), loginUser.AccountNo, req.Code, req.StartTime, req.EndTime)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return

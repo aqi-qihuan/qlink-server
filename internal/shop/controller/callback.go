@@ -71,7 +71,7 @@ func (ctrl *CallbackController) WechatCallback(c *gin.Context) {
 
 	outTradeNo := notif.OutTradeNo
 	if outTradeNo != "" {
-		ctrl.processOrderCallbackMsg(outTradeNo)
+		ctrl.processOrderCallbackMsg(c.Request.Context(), outTradeNo)
 	}
 
 	c.JSON(http.StatusOK, gin.H{"code": "SUCCESS", "message": "成功"})
@@ -108,19 +108,19 @@ func (ctrl *CallbackController) AlipayCallback(c *gin.Context) {
 	}
 
 	if (tradeStatus == "TRADE_SUCCESS" || tradeStatus == "TRADE_FINISHED") && outTradeNo != "" {
-		ctrl.processOrderCallbackMsg(outTradeNo)
+		ctrl.processOrderCallbackMsg(c.Request.Context(), outTradeNo)
 	}
 
 	c.String(http.StatusOK, "success")
 }
 
 // processOrderCallbackMsg sends a PRODUCT_ORDER_PAY event to MQ.
-func (ctrl *CallbackController) processOrderCallbackMsg(outTradeNo string) {
+func (ctrl *CallbackController) processOrderCallbackMsg(ctx context.Context, outTradeNo string) {
 	// Idempotency guard via Redis setIfAbsent.
 	// TTL=7 days: previously used 0 (never expire), causing unbounded Redis
 	// memory growth as every order callback created a permanent key.
 	key := "pay:callback:" + outTradeNo
-	set, err := ctrl.rdb.SetNX(context.Background(), key, "1", 7*24*time.Hour).Result()
+	set, err := ctrl.rdb.SetNX(ctx, key, "1", 7*24*time.Hour).Result()
 	if err != nil || !set {
 		log.Printf("[Callback] duplicate callback for order: %s", outTradeNo)
 		return

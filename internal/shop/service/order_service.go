@@ -39,10 +39,9 @@ func orderTableName(accountNo int64) string {
 }
 
 // GetOrderToken generates an anti-resubmit token.
-func (s *OrderService) GetOrderToken(accountNo int64) (string, error) {
+func (s *OrderService) GetOrderToken(ctx context.Context, accountNo int64) (string, error) {
 	token := util.GetStringNumRandom(32)
 	key := constant.FormatSubmitOrderTokenKey(accountNo, token)
-	ctx := context.Background()
 	if err := s.rdb.Set(ctx, key, "1", 30*time.Minute).Err(); err != nil {
 		return "", err
 	}
@@ -50,8 +49,7 @@ func (s *OrderService) GetOrderToken(accountNo int64) (string, error) {
 }
 
 // Confirm creates a new order and initiates payment.
-func (s *OrderService) Confirm(accountNo int64, nickname string, req *request.ConfirmOrderRequest) (map[string]any, error) {
-	ctx := context.Background()
+func (s *OrderService) Confirm(ctx context.Context, accountNo int64, nickname string, req *request.ConfirmOrderRequest) (map[string]any, error) {
 
 	// Price validation
 	var product shopdb.ProductDO

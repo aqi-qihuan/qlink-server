@@ -35,9 +35,9 @@ func NewAccountService(db *gorm.DB, rdb *redis.Client, rmq *mq.RabbitMQ, notif *
 }
 
 // Register creates a new account and sends free traffic init event.
-func (s *AccountService) Register(req *request.AccountRegisterRequest) error {
+func (s *AccountService) Register(ctx context.Context, req *request.AccountRegisterRequest) error {
 	// Validate SMS code
-	if !s.notif.CheckCode(SendCodeTypeRegister, req.Phone, req.Code) {
+	if !s.notif.CheckCode(ctx, SendCodeTypeRegister, req.Phone, req.Code) {
 		return fmt.Errorf("verification code is incorrect or expired")
 	}
 
@@ -128,8 +128,7 @@ func (s *AccountService) Login(req *request.AccountLoginRequest) (string, error)
 }
 
 // Detail returns account info by account number. Uses Redis cache (30s TTL).
-func (s *AccountService) Detail(accountNo int64) (*accountmodel.AccountDO, error) {
-	ctx := context.Background()
+func (s *AccountService) Detail(ctx context.Context, accountNo int64) (*accountmodel.AccountDO, error) {
 	cacheKey := fmt.Sprintf("account:detail:%d", accountNo)
 
 	// Try cache first
@@ -161,7 +160,7 @@ func (s *AccountService) Detail(accountNo int64) (*accountmodel.AccountDO, error
 
 // Update partially updates account fields (head_img, username, mail).
 // Only non-empty fields in the request are applied.
-func (s *AccountService) Update(accountNo int64, req *request.AccountUpdateRequest) error {
+func (s *AccountService) Update(ctx context.Context, accountNo int64, req *request.AccountUpdateRequest) error {
 	updates := map[string]any{}
 	if req.HeadImg != "" {
 		updates["head_img"] = req.HeadImg
@@ -189,7 +188,7 @@ func (s *AccountService) Update(accountNo int64, req *request.AccountUpdateReque
 	// Invalidate detail cache after successful update
 	if s.rdb != nil {
 		cacheKey := fmt.Sprintf("account:detail:%d", accountNo)
-		s.rdb.Del(context.Background(), cacheKey)
+		s.rdb.Del(ctx, cacheKey)
 	}
 
 	return nil

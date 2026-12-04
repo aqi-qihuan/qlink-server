@@ -24,7 +24,7 @@ func (ctrl *OrderController) GetToken(c *gin.Context) {
 		response.JSON(c, response.BuildResult(enums.ACCOUNT_UNLOGIN))
 		return
 	}
-	token, err := ctrl.svc.GetOrderToken(loginUser.AccountNo)
+	token, err := ctrl.svc.GetOrderToken(c.Request.Context(), loginUser.AccountNo)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return
@@ -88,7 +88,7 @@ func (ctrl *OrderController) Confirm(c *gin.Context) {
 	if req.Token == "" {
 		req.Token = c.GetHeader("request-token")
 	}
-	result, err := ctrl.svc.Confirm(loginUser.AccountNo, loginUser.Username, &req)
+	result, err := ctrl.svc.Confirm(c.Request.Context(), loginUser.AccountNo, loginUser.Username, &req)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return

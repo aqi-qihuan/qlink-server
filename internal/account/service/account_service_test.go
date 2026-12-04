@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -36,7 +37,7 @@ func TestRegister_HappyPath(t *testing.T) {
 	svc, rdb := newAccountSvc(t)
 
 	seedRegisterCode(t, rdb, "13800001111", "123456")
-	err := svc.Register(&request.AccountRegisterRequest{
+	err := svc.Register(context.Background(), &request.AccountRegisterRequest{
 		Phone: "13800001111", Pwd: "s3cret!", Username: "aqi", Mail: "a@b.c", Code: "123456",
 	})
 	require.NoError(t, err)
@@ -49,7 +50,7 @@ func TestRegister_HappyPath(t *testing.T) {
 	assert.NotEqual(t, "s3cret!", account.Pwd, "password must be hashed")
 
 	// The stored hash must verify via the same md5-crypt scheme used at login
-	err = svc.Register(&request.AccountRegisterRequest{Phone: "13800001111", Pwd: "x"})
+	err = svc.Register(context.Background(), &request.AccountRegisterRequest{Phone: "13800001111", Pwd: "x"})
 	require.Error(t, err, "code was consumed by GetDel → second register must fail")
 
 	_ = account // silence unused-var in case assertions change
@@ -61,10 +62,10 @@ func TestRegister_DuplicatePhone(t *testing.T) {
 	svc, rdb := newAccountSvc(t)
 
 	seedRegisterCode(t, rdb, "13800002222", "111222")
-	require.NoError(t, svc.Register(&request.AccountRegisterRequest{Phone: "13800002222", Pwd: "p1", Code: "111222"}))
+	require.NoError(t, svc.Register(context.Background(), &request.AccountRegisterRequest{Phone: "13800002222", Pwd: "p1", Code: "111222"}))
 
 	seedRegisterCode(t, rdb, "13800002222", "111222")
-	err := svc.Register(&request.AccountRegisterRequest{Phone: "13800002222", Pwd: "p2", Code: "111222"})
+	err := svc.Register(context.Background(), &request.AccountRegisterRequest{Phone: "13800002222", Pwd: "p2", Code: "111222"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "already registered")
 }
@@ -73,7 +74,7 @@ func TestRegister_DuplicatePhone(t *testing.T) {
 func TestRegister_WrongCode(t *testing.T) {
 	svc, _ := newAccountSvc(t)
 
-	err := svc.Register(&request.AccountRegisterRequest{Phone: "13800003333", Pwd: "p", Code: "000000"})
+	err := svc.Register(context.Background(), &request.AccountRegisterRequest{Phone: "13800003333", Pwd: "p", Code: "000000"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "verification code")
 
@@ -88,7 +89,7 @@ func TestLogin(t *testing.T) {
 	svc, rdb := newAccountSvc(t)
 
 	seedRegisterCode(t, rdb, "13800004444", "222333")
-	require.NoError(t, svc.Register(&request.AccountRegisterRequest{Phone: "13800004444", Pwd: "hunter2", Code: "222333"}))
+	require.NoError(t, svc.Register(context.Background(), &request.AccountRegisterRequest{Phone: "13800004444", Pwd: "hunter2", Code: "222333"}))
 
 	token, err := svc.Login(&request.AccountLoginRequest{Phone: "13800004444", Pwd: "hunter2"})
 	require.NoError(t, err)
@@ -112,7 +113,7 @@ func TestDetail_CacheRoundTrip(t *testing.T) {
 		"INSERT INTO account (account_no, phone, pwd, secret, auth, username) VALUES (555, '13800005555', 'h', '$1$s$', 'DEFAULT', 'cached-user')").Error)
 
 	// First call → DB + cache warm
-	a1, err := svc.Detail(555)
+	a1, err := svc.Detail(context.Background(), 555)
 	require.NoError(t, err)
 	assert.Equal(t, "cached-user", a1.Username)
 
@@ -124,7 +125,7 @@ func TestDetail_CacheRoundTrip(t *testing.T) {
 
 	// Remove the DB row; the cached copy must still serve identical data
 	require.NoError(t, svc.db.Exec("DELETE FROM account WHERE account_no = 555").Error)
-	a2, err := svc.Detail(555)
+	a2, err := svc.Detail(context.Background(), 555)
 	require.NoError(t, err)
 	assert.Equal(t, a1.Username, a2.Username)
 }
@@ -132,7 +133,7 @@ func TestDetail_CacheRoundTrip(t *testing.T) {
 // TestDetail_NotFound: unknown account number → error.
 func TestDetail_NotFound(t *testing.T) {
 	svc, _ := newAccountSvc(t)
-	_, err := svc.Detail(424242)
+	_, err := svc.Detail(context.Background(), 424242)
 	require.Error(t, err)
 }
 
@@ -144,11 +145,11 @@ func TestUpdate_PartialFields(t *testing.T) {
 		"INSERT INTO account (account_no, phone, pwd, secret, auth, username, mail, head_img) VALUES (666, '13800006666', 'h', '$1$s$', 'DEFAULT', 'old-name', 'old@x.c', 'old.png')").Error)
 
 	// Warm the cache, then update a subset of fields
-	_, err := svc.Detail(666)
+	_, err := svc.Detail(context.Background(), 666)
 	require.NoError(t, err)
 	require.NoError(t, rdb.Set(t.Context(), "account:detail:666", `{"stale":true}`, 0).Err())
 
-	err = svc.Update(666, &request.AccountUpdateRequest{Username: "new-name", Mail: ""})
+	err = svc.Update(context.Background(), 666, &request.AccountUpdateRequest{Username: "new-name", Mail: ""})
 	require.NoError(t, err)
 
 	var account accountmodel.AccountDO
@@ -169,14 +170,14 @@ func TestUpdate_EmptyRequest(t *testing.T) {
 	require.NoError(t, svc.db.Exec(
 		"INSERT INTO account (account_no, phone, pwd, secret, auth) VALUES (777, '13800007777', 'h', '$1$s$', 'DEFAULT')").Error)
 
-	err := svc.Update(777, &request.AccountUpdateRequest{})
+	err := svc.Update(context.Background(), 777, &request.AccountUpdateRequest{})
 	require.NoError(t, err)
 }
 
 // TestUpdate_NotFound: updating a non-existent account errors out.
 func TestUpdate_NotFound(t *testing.T) {
 	svc, _ := newAccountSvc(t)
-	err := svc.Update(999999, &request.AccountUpdateRequest{Username: "ghost"})
+	err := svc.Update(context.Background(), 999999, &request.AccountUpdateRequest{Username: "ghost"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
 }
@@ -188,7 +189,7 @@ func TestCheckCode_FullFlow(t *testing.T) {
 	notif := NewNotifyService(rdb, nil)
 
 	seedRegisterCode(t, rdb, "13800008888", "654321")
-	assert.True(t, notif.CheckCode(SendCodeTypeRegister, "13800008888", "654321"), "first check must pass")
-	assert.False(t, notif.CheckCode(SendCodeTypeRegister, "13800008888", "654321"), "replay must fail (GetDel)")
-	assert.False(t, notif.CheckCode(SendCodeTypeRegister, "13800008888", "000000"), "wrong code must fail")
+	assert.True(t, notif.CheckCode(context.Background(), SendCodeTypeRegister, "13800008888", "654321"), "first check must pass")
+	assert.False(t, notif.CheckCode(context.Background(), SendCodeTypeRegister, "13800008888", "654321"), "replay must fail (GetDel)")
+	assert.False(t, notif.CheckCode(context.Background(), SendCodeTypeRegister, "13800008888", "000000"), "wrong code must fail")
 }
