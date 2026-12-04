@@ -1,7 +1,6 @@
 package config
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -131,6 +130,3 @@ func envDefault(key, defaultVal string) string {
 	}
 	return defaultVal
 }
-
-// unused but kept for future use
-var _ = context.Background()
