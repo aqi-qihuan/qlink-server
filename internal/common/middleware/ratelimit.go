@@ -55,31 +55,64 @@ func (b *rateBucket) allow() bool {
 	return true
 }
 
-// RateLimiter returns a local token-bucket rate limiter per IP.
-func RateLimiter(rps float64, burst int) gin.HandlerFunc {
-	limiters := &sync.Map{}
+// LocalRateLimiter is a per-IP token-bucket limiter with a background cleanup
+// loop that evicts idle buckets. The loop has an explicit stop signal, so the
+// limiter must be closed (defer limiter.Close()) when the owner shuts down.
+type LocalRateLimiter struct {
+	limiters *sync.Map
+	stopCh   chan struct{}
+	stopOnce sync.Once
+	rps      float64
+	burst    int
+}
 
-	go func() {
-		ticker := time.NewTicker(5 * time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
+// NewLocalRateLimiter starts a local limiter and its cleanup goroutine.
+func NewLocalRateLimiter(rps float64, burst int) *LocalRateLimiter {
+	l := &LocalRateLimiter{
+		limiters: &sync.Map{},
+		stopCh:   make(chan struct{}),
+		rps:      rps,
+		burst:    burst,
+	}
+	go l.cleanupLoop()
+	return l
+}
+
+// cleanupLoop evicts buckets idle for more than 10 minutes. It exits on Close().
+func (l *LocalRateLimiter) cleanupLoop() {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
 			now := time.Now().UnixNano()
-			limiters.Range(func(key, value any) bool {
+			l.limiters.Range(func(key, value any) bool {
 				bucket := value.(*rateBucket)
 				bucket.mu.Lock()
 				last := bucket.lastRefill
 				bucket.mu.Unlock()
 				if now-last > 10*int64(time.Minute) {
-					limiters.Delete(key)
+					l.limiters.Delete(key)
 				}
 				return true
 			})
+		case <-l.stopCh:
+			return
 		}
-	}()
+	}
+}
 
+// Close stops the cleanup goroutine. Safe to call multiple times.
+func (l *LocalRateLimiter) Close() error {
+	l.stopOnce.Do(func() { close(l.stopCh) })
+	return nil
+}
+
+// Middleware returns the gin handler backed by this limiter.
+func (l *LocalRateLimiter) Middleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ip := c.ClientIP()
-		val, _ := limiters.LoadOrStore(ip, newRateBucket(rps, burst))
+		val, _ := l.limiters.LoadOrStore(ip, newRateBucket(l.rps, l.burst))
 		bucket := val.(*rateBucket)
 		if !bucket.allow() {
 			c.JSON(http.StatusTooManyRequests, gin.H{"code": 500101, "msg": "rate limit exceeded"})
@@ -91,7 +124,8 @@ func RateLimiter(rps float64, burst int) gin.HandlerFunc {
 }
 
 // RedisRateLimiter returns a distributed sliding-window rate limiter using Redis.
-// Falls back to local rate limiter if Redis is unavailable.
+// Fail-open: if Redis is unavailable the request is allowed through, to avoid
+// taking the whole gateway down with the limiter backend.
 func RedisRateLimiter(rdb *redis.Client, maxReqs int, window time.Duration) gin.HandlerFunc {
 	ctx := context.Background()
 

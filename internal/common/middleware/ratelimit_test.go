@@ -3,8 +3,10 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -93,4 +95,30 @@ func TestRpcTokenMiddleware_AcceptAndReject(t *testing.T) {
 	w2 := httptest.NewRecorder()
 	r.ServeHTTP(w2, req2)
 	assert.False(t, ok, "无效 rpc-token 不应进入 handler")
+}
+
+// ========== LocalRateLimiter 生命周期 ==========
+
+func TestLocalRateLimiterCloseStopsCleanup(t *testing.T) {
+	before := runtime.NumGoroutine()
+	const n = 20
+	limiters := make([]*LocalRateLimiter, n)
+	for i := range limiters {
+		limiters[i] = NewLocalRateLimiter(1, 10)
+	}
+	after := runtime.NumGoroutine()
+	assert.GreaterOrEqual(t, after-before, n, "每个 limiter 应启动一个 cleanup goroutine")
+
+	for _, l := range limiters {
+		assert.NoError(t, l.Close())
+		assert.NoError(t, l.Close()) // 幂等
+		assert.NotNil(t, l.Middleware())
+	}
+	// 给调度器时间回收已退出的 goroutine
+	deadline := time.Now().Add(2 * time.Second)
+	for runtime.NumGoroutine() > before+2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	assert.LessOrEqual(t, runtime.NumGoroutine(), before+2,
+		"Close 后 cleanup goroutine 应全部退出（允许 ±2 调度抖动）")
 }
