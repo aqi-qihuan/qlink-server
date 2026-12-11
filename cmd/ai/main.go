@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
 
@@ -8,6 +9,7 @@ import (
 
 	aiconfig "github.com/aqi/qlink-server/internal/ai/config"
 	"github.com/aqi/qlink-server/internal/ai/handler"
+	"github.com/aqi/qlink-server/internal/common/config"
 	"github.com/aqi/qlink-server/internal/common/interceptor"
 	"github.com/aqi/qlink-server/internal/common/middleware"
 	"github.com/aqi/qlink-server/internal/common/telemetry"
@@ -50,8 +52,9 @@ func main() {
 		}
 	}
 
+	srv := config.NewHTTPServer(port, r)
 	log.Printf("AI service starting on port %s", port)
-	if err := r.Run(":" + port); err != nil {
+	if err := config.RunHTTPServer(context.Background(), srv); err != nil {
 		log.Fatalf("AI service start failed: %v", err)
 	}
 }

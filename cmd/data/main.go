@@ -11,6 +11,7 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/aqi/qlink-server/internal/common/config"
 	"github.com/aqi/qlink-server/internal/common/interceptor"
 	"github.com/aqi/qlink-server/internal/common/middleware"
 	"github.com/aqi/qlink-server/internal/common/registry"
@@ -117,8 +118,9 @@ func main() {
 		Port:        port,
 	})
 
+	srv := config.NewHTTPServer(port, r)
 	log.Printf("Data service starting on port %s", port)
-	if err := r.Run(":" + port); err != nil {
+	if err := config.RunHTTPServer(context.Background(), srv, reg.Stop); err != nil {
 		log.Fatalf("server start failed: %v", err)
 	}
 }

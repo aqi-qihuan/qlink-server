@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/aqi/qlink-server/internal/account/controller"
 	"github.com/aqi/qlink-server/internal/account/listener"
 	"github.com/aqi/qlink-server/internal/account/service"
+	commonconfig "github.com/aqi/qlink-server/internal/common/config"
 	"github.com/aqi/qlink-server/internal/common/interceptor"
 	"github.com/aqi/qlink-server/internal/common/middleware"
 	"github.com/aqi/qlink-server/internal/common/mq"
@@ -208,8 +210,9 @@ func main() {
 		}
 	}
 
+	srv := commonconfig.NewHTTPServer(port, r)
 	log.Printf("Account service starting on port %s", port)
-	if err := r.Run(":" + port); err != nil {
+	if err := commonconfig.RunHTTPServer(context.Background(), srv, sched.Stop, reg.Stop); err != nil {
 		log.Fatalf("server start failed: %v", err)
 	}
 }

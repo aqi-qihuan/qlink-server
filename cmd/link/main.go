@@ -10,6 +10,7 @@ import (
 	"github.com/joho/godotenv"
 
 	"github.com/aqi/qlink-server/internal/common/alert"
+	commonconfig "github.com/aqi/qlink-server/internal/common/config"
 	"github.com/aqi/qlink-server/internal/common/constant"
 	"github.com/aqi/qlink-server/internal/common/interceptor"
 	"github.com/aqi/qlink-server/internal/common/middleware"
@@ -259,8 +260,9 @@ func main() {
 		Port:        port,
 	})
 
+	srv := commonconfig.NewHTTPServer(port, r)
 	log.Printf("Link service starting on port %s", port)
-	if err := r.Run(":" + port); err != nil {
+	if err := commonconfig.RunHTTPServer(context.Background(), srv, reg.Stop); err != nil {
 		log.Fatalf("server start failed: %v", err)
 	}
 }

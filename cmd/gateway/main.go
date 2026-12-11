@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -13,8 +14,8 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/aqi/qlink-server/internal/common/config"
 	"github.com/aqi/qlink-server/internal/common/middleware"
-	"github.com/aqi/qlink-server/internal/common/registry"
 	"github.com/aqi/qlink-server/internal/common/telemetry"
 	"github.com/gin-gonic/gin"
 )
@@ -51,9 +52,6 @@ func main() {
 		Password: redisPwd,
 	})
 
-	// Service Registry
-	reg := registry.New(30 * time.Second)
-
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.Use(telemetry.HTTPMiddleware(serviceName))
@@ -66,9 +64,6 @@ func main() {
 
 	// Health check
 	r.GET("/health", middleware.HealthHandler("gateway"))
-
-	// Mount registry endpoints
-	r.Any("/registry/*path", gin.WrapH(reg.HTTPHandler()))
 
 	// Route 1: /* -> link-service (short link redirect)
 	r.Any("/:shortLinkCode", reverseProxy(linkAddr))
@@ -83,8 +78,9 @@ func main() {
 	// Route 6: /api/callback/* -> shop-service
 	r.Any("/api/callback/*path", reverseProxy(shopAddr))
 
+	srv := config.NewHTTPServer(port, r)
 	log.Printf("Gateway starting on port %s (rate limit: 5000 req/s per IP)", port)
-	if err := r.Run(":" + port); err != nil {
+	if err := config.RunHTTPServer(context.Background(), srv); err != nil {
 		log.Fatalf("gateway start failed: %v", err)
 	}
 }

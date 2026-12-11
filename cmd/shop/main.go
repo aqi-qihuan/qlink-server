@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/joho/godotenv"
 
+	commonconfig "github.com/aqi/qlink-server/internal/common/config"
 	"github.com/aqi/qlink-server/internal/common/interceptor"
 	"github.com/aqi/qlink-server/internal/common/middleware"
 	"github.com/aqi/qlink-server/internal/common/mq"
@@ -142,8 +144,9 @@ func main() {
 		Port:        port,
 	})
 
+	srv := commonconfig.NewHTTPServer(port, r)
 	log.Printf("Shop service starting on port %s", port)
-	if err := r.Run(":" + port); err != nil {
+	if err := commonconfig.RunHTTPServer(context.Background(), srv, reg.Stop); err != nil {
 		log.Fatalf("server start failed: %v", err)
 	}
 }
