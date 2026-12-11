@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aqi/qlink-server/internal/common/constant"
 	"github.com/aqi/qlink-server/internal/common/enums"
 	"github.com/aqi/qlink-server/internal/common/model"
 	"github.com/aqi/qlink-server/internal/common/mq"
@@ -119,7 +120,7 @@ func (ctrl *CallbackController) processOrderCallbackMsg(ctx context.Context, out
 	// Idempotency guard via Redis setIfAbsent.
 	// TTL=7 days: previously used 0 (never expire), causing unbounded Redis
 	// memory growth as every order callback created a permanent key.
-	key := "pay:callback:" + outTradeNo
+	key := constant.RedisKey("pay:callback:" + outTradeNo)
 	set, err := ctrl.rdb.SetNX(ctx, key, "1", 7*24*time.Hour).Result()
 	if err != nil || !set {
 		log.Printf("[Callback] duplicate callback for order: %s", outTradeNo)

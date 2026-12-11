@@ -13,6 +13,7 @@ import (
 	_ "github.com/GehirnInc/crypt/md5_crypt"
 	accountmodel "github.com/aqi/qlink-server/internal/account/model"
 	"github.com/aqi/qlink-server/internal/account/request"
+	"github.com/aqi/qlink-server/internal/common/constant"
 	"github.com/aqi/qlink-server/internal/common/enums"
 	"github.com/aqi/qlink-server/internal/common/model"
 	"github.com/aqi/qlink-server/internal/common/mq"
@@ -129,7 +130,7 @@ func (s *AccountService) Login(req *request.AccountLoginRequest) (string, error)
 
 // Detail returns account info by account number. Uses Redis cache (30s TTL).
 func (s *AccountService) Detail(ctx context.Context, accountNo int64) (*accountmodel.AccountDO, error) {
-	cacheKey := fmt.Sprintf("account:detail:%d", accountNo)
+	cacheKey := constant.RedisKey(fmt.Sprintf("account:detail:%d", accountNo))
 
 	// Try cache first
 	if s.rdb != nil {
@@ -187,7 +188,7 @@ func (s *AccountService) Update(ctx context.Context, accountNo int64, req *reque
 
 	// Invalidate detail cache after successful update
 	if s.rdb != nil {
-		cacheKey := fmt.Sprintf("account:detail:%d", accountNo)
+		cacheKey := constant.RedisKey(fmt.Sprintf("account:detail:%d", accountNo))
 		s.rdb.Del(ctx, cacheKey)
 	}
 

@@ -10,6 +10,8 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"github.com/segmentio/kafka-go"
+
+	"github.com/aqi/qlink-server/internal/common/constant"
 )
 
 const (
@@ -107,7 +109,7 @@ func (j *DWMUVJob) checkUniqueVisitor(ctx context.Context, raw []byte) (bool, er
 
 	visitTime, _ := obj["visitTime"].(float64)
 	currentDate := FormatDate(int64(visitTime))
-	redisKey := "streamer:uv:" + udid
+	redisKey := constant.RedisKey("streamer:uv:" + udid)
 
 	// SETNX: set if not exists, with 1-day TTL
 	set, err := j.rdb.SetNX(ctx, redisKey, currentDate, uvTTL).Result()

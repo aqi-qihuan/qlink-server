@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/aqi/qlink-server/internal/common/constant"
 	"github.com/aqi/qlink-server/internal/data/vo"
 )
 
@@ -27,7 +28,7 @@ func (s *VisitStatsService) GetDashboard(ctx context.Context, accountNo int64, s
 	}
 
 	// Check Redis cache first
-	cacheKey := fmt.Sprintf("data:dashboard:%d:%s:%s", accountNo, startTime, endTime)
+	cacheKey := constant.RedisKey(fmt.Sprintf("data:dashboard:%d:%s:%s", accountNo, startTime, endTime))
 	if s.rdb != nil {
 		cached, err := s.rdb.Get(ctx, cacheKey).Result()
 		if err == nil && cached != "" {
@@ -124,7 +125,7 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 
 	// The analysis endpoint issues 7 serial ClickHouse queries. Cache the
 	// assembled result briefly so repeat dashboard loads stay cheap.
-	cacheKey := fmt.Sprintf("data:analysis:%d:%s:%s:%s", accountNo, code, startTime, endTime)
+	cacheKey := constant.RedisKey(fmt.Sprintf("data:analysis:%d:%s:%s:%s", accountNo, code, startTime, endTime))
 	if s.rdb != nil {
 		if cached, err := s.rdb.Get(ctx, cacheKey).Result(); err == nil && cached != "" {
 			var cachedAnalysis vo.AnalysisVO

@@ -13,6 +13,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/segmentio/kafka-go"
 
+	"github.com/aqi/qlink-server/internal/common/constant"
 	"github.com/aqi/qlink-server/internal/common/util"
 )
 
@@ -178,7 +179,7 @@ func (j *DWDJob) checkNewVisitor(ctx context.Context, udid string, obj map[strin
 
 	ts, _ := obj["ts"].(float64)
 	currentDate := FormatDate(int64(ts))
-	redisKey := "streamer:visitor:" + udid
+	redisKey := constant.RedisKey("streamer:visitor:" + udid)
 
 	visitorTTL := 30 * 24 * time.Hour // 30 days TTL to prevent Redis unbounded growth
 

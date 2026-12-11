@@ -35,12 +35,12 @@ func (s *NotifyService) GenerateCaptcha() string {
 
 // SaveCaptcha stores the captcha in Redis keyed by MD5(ip+userAgent).
 func (s *NotifyService) SaveCaptcha(ctx context.Context, key, captcha string) error {
-	return s.rdb.Set(ctx, CaptchaKeyPrefix+key, captcha, CaptchaTTL).Err()
+	return s.rdb.Set(ctx, constant.RedisKey(CaptchaKeyPrefix+key), captcha, CaptchaTTL).Err()
 }
 
 // ValidateCaptcha checks the captcha against Redis cache and deletes it on success.
 func (s *NotifyService) ValidateCaptcha(ctx context.Context, key, captcha string) bool {
-	redisKey := CaptchaKeyPrefix + key
+	redisKey := constant.RedisKey(CaptchaKeyPrefix + key)
 	val, err := s.rdb.Get(ctx, redisKey).Result()
 	if err != nil {
 		return false

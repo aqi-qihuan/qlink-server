@@ -323,7 +323,7 @@ func (s *TrafficService) handleFreeInit(eventMsg *model.EventMessage) error {
 	// a second free pack. Use a daily lock, released if the insert fails so
 	// a transient DB error can be retried.
 	todayStr := today.Format("2006-01-02")
-	initKey := fmt.Sprintf("traffic:free:init:%d:%s", accountNo, todayStr)
+	initKey := constant.RedisKey(fmt.Sprintf("traffic:free:init:%d:%s", accountNo, todayStr))
 	ok, err := s.rdb.SetNX(ctx, initKey, "1", time.Duration(util.GetRemainSecondsToday())*time.Second).Result()
 	if err != nil {
 		return fmt.Errorf("redis error: %w", err)
@@ -413,7 +413,7 @@ func (s *TrafficService) handleTrafficUsed(eventMsg *model.EventMessage) error {
 func (s *TrafficService) ClaimFree(accountNo int64) error {
 	ctx := context.Background()
 	todayStr := time.Now().Format("2006-01-02")
-	claimKey := fmt.Sprintf("traffic:free:claim:%d:%s", accountNo, todayStr)
+	claimKey := constant.RedisKey(fmt.Sprintf("traffic:free:claim:%d:%s", accountNo, todayStr))
 
 	// Idempotency: one claim per day per user
 	secondsToday := util.GetRemainSecondsToday()
