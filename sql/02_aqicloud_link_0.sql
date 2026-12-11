@@ -23,8 +23,8 @@ CREATE TABLE `domain` (
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_bin ROW_FORMAT = Dynamic;
 
 -- Default domains
-INSERT INTO `domain` VALUES (1, NULL, 'OFFICIAL', 'g1.fit', 0, '2021-12-14 17:37:50', '2021-12-14 17:37:59');
-INSERT INTO `domain` VALUES (2, NULL, 'OFFICIAL', 'devsq.cn', 0, '2021-12-14 17:37:57', '2021-12-14 17:38:11');
+INSERT INTO `domain` VALUES (1, 0, 'OFFICIAL', 'g1.fit', 0, '2021-12-14 17:37:50', '2021-12-14 17:37:59');
+INSERT INTO `domain` VALUES (2, 0, 'OFFICIAL', 'devsq.cn', 0, '2021-12-14 17:37:57', '2021-12-14 17:38:11');
 
 -- ----------------------------
 -- group_code_mapping_0 (sharded by group_id % 2 == 0)
