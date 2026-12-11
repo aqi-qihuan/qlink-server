@@ -196,6 +196,8 @@ func (s *OrderService) HandleProductOrderMessage(eventMsg *model.EventMessage) e
 
 // closeProductOrder handles the delayed order close event.
 // Before cancelling, it queries the third-party payment status to avoid cancelling paid orders.
+// Any uncertainty (query error, unknown status, missing strategy) MUST return an
+// error so RabbitMQ nacks and retries — a paid order must never be cancelled.
 func (s *OrderService) closeProductOrder(eventMsg *model.EventMessage) error {
 	tbl := orderTableName(eventMsg.AccountNo)
 	var order shopdb.ProductOrderDO
@@ -204,46 +206,90 @@ func (s *OrderService) closeProductOrder(eventMsg *model.EventMessage) error {
 		return nil
 	}
 
-	// Query payment status from third-party provider
-	if s.payFactory != nil {
-		if strategy, ok := s.payFactory.GetStrategy(order.PayType); ok {
-			payInfo := &shopmodel.PayInfoVO{
-				OutTradeNo: order.OutTradeNo,
-				PayFee:     order.PayAmount,
-				PayType:    order.PayType,
-			}
-			status, err := strategy.QueryPayStatus(payInfo)
-			if err == nil {
-				isPaySuccess := false
-				if order.PayType == string(enums.PAY_ALI) {
-					isPaySuccess = status == "TRADE_SUCCESS" || status == "TRADE_FINISHED"
-				} else if order.PayType == string(enums.PAY_WECHAT) {
-					isPaySuccess = status != "" && status != "NOTPAY" && status != "CLOSED" && status != "NOT_EXIST"
-				}
-				if isPaySuccess {
-					// Payment was actually completed ??mark as paid instead of cancelled
-					s.db.Table(tbl).Where("out_trade_no = ? AND state = ?", order.OutTradeNo, string(enums.ORDER_NEW)).Update("state", string(enums.ORDER_PAY))
-					log.Printf("[MQ] order already paid (status=%s), marked as PAY: %s", status, eventMsg.BizId)
+	// Query payment status. Fail closed: on any error, retry instead of cancelling.
+	if s.payFactory == nil {
+		return fmt.Errorf("close order %s: pay factory unavailable, defer cancel", eventMsg.BizId)
+	}
+	strategy, ok := s.payFactory.GetStrategy(order.PayType)
+	if !ok {
+		return fmt.Errorf("close order %s: no payment strategy for %s, defer cancel", eventMsg.BizId, order.PayType)
+	}
+	payInfo := &shopmodel.PayInfoVO{
+		OutTradeNo: order.OutTradeNo,
+		PayFee:     order.PayAmount,
+		PayType:    order.PayType,
+	}
+	status, err := strategy.QueryPayStatus(payInfo)
+	if err != nil {
+		// Network timeout / provider 5xx — the order may already be paid.
+		// Return error so the message is requeued; NEVER cancel on uncertainty.
+		return fmt.Errorf("close order %s: query pay status failed: %w", eventMsg.BizId, err)
+	}
 
-					// Send to traffic queue via topic exchange (fans out to both update and traffic queues)
-					if s.rmq != nil {
-						trafficMsg := model.EventMessage{
-							MessageId:        util.GenerateUUID(),
-							EventMessageType: string(enums.PRODUCT_ORDER_PAY),
-							BizId:            eventMsg.BizId,
-							AccountNo:        order.AccountNo,
-						}
-						s.rmq.PublishJSON("order.event.exchange", "order.update.traffic.routing.key", trafficMsg)
-					}
-					return nil
+	if isPayStatusSuccess(order.PayType, status) {
+		result := s.db.Table(tbl).
+			Where("out_trade_no = ? AND state = ?", order.OutTradeNo, string(enums.ORDER_NEW)).
+			Update("state", string(enums.ORDER_PAY))
+		if result.Error != nil {
+			return fmt.Errorf("close order %s: mark paid failed: %w", eventMsg.BizId, result.Error)
+		}
+		if result.RowsAffected > 0 {
+			log.Printf("[MQ] order already paid (status=%s), marked as PAY: %s", status, eventMsg.BizId)
+			// Send to traffic queue via topic exchange (fans out to both update and traffic queues)
+			if s.rmq != nil {
+				trafficMsg := model.EventMessage{
+					MessageId:        util.GenerateUUID(),
+					EventMessageType: string(enums.PRODUCT_ORDER_PAY),
+					BizId:            eventMsg.BizId,
+					AccountNo:        order.AccountNo,
+				}
+				if err := s.rmq.PublishJSON("order.event.exchange", "order.update.traffic.routing.key", trafficMsg); err != nil {
+					return fmt.Errorf("close order %s: publish pay event failed: %w", eventMsg.BizId, err)
 				}
 			}
 		}
+		return nil
 	}
 
-	s.db.Table(tbl).Where("out_trade_no = ? AND state = ?", eventMsg.BizId, string(enums.ORDER_NEW)).Update("state", string(enums.ORDER_CANCEL))
-	log.Printf("[MQ] cancelled order: %s", eventMsg.BizId)
+	// Only cancel when the provider explicitly says the order is unpaid/closed.
+	if !isPayStatusUnpaid(order.PayType, status) {
+		return fmt.Errorf("close order %s: unknown pay status %q, defer cancel", eventMsg.BizId, status)
+	}
+	result := s.db.Table(tbl).
+		Where("out_trade_no = ? AND state = ?", eventMsg.BizId, string(enums.ORDER_NEW)).
+		Update("state", string(enums.ORDER_CANCEL))
+	if result.Error != nil {
+		return fmt.Errorf("close order %s: mark cancel failed: %w", eventMsg.BizId, result.Error)
+	}
+	if result.RowsAffected > 0 {
+		log.Printf("[MQ] cancelled order: %s", eventMsg.BizId)
+	}
 	return nil
+}
+
+// isPayStatusSuccess reports an explicitly successful payment status.
+func isPayStatusSuccess(payType, status string) bool {
+	switch payType {
+	case string(enums.PAY_ALI):
+		return status == "TRADE_SUCCESS" || status == "TRADE_FINISHED"
+	case string(enums.PAY_WECHAT):
+		return status == "SUCCESS"
+	default:
+		return false
+	}
+}
+
+// isPayStatusUnpaid reports an explicitly unpaid/closed status. Anything else
+// (including empty and mock inference) is treated as unknown → retry, never cancel.
+func isPayStatusUnpaid(payType, status string) bool {
+	switch payType {
+	case string(enums.PAY_ALI):
+		return status == "TRADE_NOT_EXIST" || status == "TRADE_CLOSED" || status == "WAIT_BUYER_PAY"
+	case string(enums.PAY_WECHAT):
+		return status == "NOTPAY" || status == "CLOSED" || status == "REVOKED" || status == "PAYERROR"
+	default:
+		return false
+	}
 }
 
 // updateOrderToPaid updates order state from NEW to PAY.
