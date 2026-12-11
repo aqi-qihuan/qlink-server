@@ -161,7 +161,9 @@ func TestPageRecord_Pagination(t *testing.T) {
 			gotFrom, gotSize = toI64(args[2]), toI64(args[3])
 			return newFakeRows(
 				[]string{"code", "referer", "ts", "is_new", "account_no", "province", "city", "ip", "browser_name", "os", "device_type", "start_time"},
-				[]any{"a3z3JYk0", "", int64(1790610519943), 1, int64(100), "GD", "SZ", "1.2.3.4", "Chrome", "Windows", "COMPUTER", time.Now()},
+				// CH ts/is_new/account_no are UInt64 — use uint64 to mirror the
+				// driver's ScanRow behavior (regression for int64/int mismatch).
+				[]any{"a3z3JYk0", "", uint64(1790610519943), uint64(1), uint64(100), "GD", "SZ", "1.2.3.4", "Chrome", "Windows", "COMPUTER", time.Now()},
 			), nil
 		},
 	}

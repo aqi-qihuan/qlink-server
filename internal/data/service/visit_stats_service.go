@@ -48,10 +48,16 @@ func (s *VisitStatsService) PageRecord(ctx context.Context, accountNo int64, cod
 	for rows.Next() {
 		var r vo.VisitRecordVO
 		var startTime time.Time
-		if err := rows.Scan(&r.Code, &r.Referer, &r.VisitTime, &r.IsNew, &r.AccountNo,
+		// ClickHouse stores ts/is_new/account_no as UInt64; clickhouse-go
+		// refuses UInt64 -> *int64/*int. Scan into uint64, then convert.
+		var ts, isNew, accountNo uint64
+		if err := rows.Scan(&r.Code, &r.Referer, &ts, &isNew, &accountNo,
 			&r.Province, &r.City, &r.IP, &r.BrowserName, &r.OS, &r.DeviceType, &startTime); err != nil {
 			return nil, err
 		}
+		r.VisitTime = int64(ts)
+		r.IsNew = int(isNew)
+		r.AccountNo = int64(accountNo)
 		r.StartTime = startTime.Format("2006-01-02 15:04:05")
 		list = append(list, r)
 	}
