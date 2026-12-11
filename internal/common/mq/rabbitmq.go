@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"sync/atomic"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -14,6 +15,13 @@ import (
 type RabbitMQ struct {
 	conn    *amqp.Connection
 	channel *amqp.Channel
+	// fatalCh reports a lost connection that cannot be recovered in-process.
+	// Owners must watch it and exit non-zero so the supervisor restarts the
+	// process (which re-declares exchanges/queues/bindings from scratch).
+	fatalCh chan error
+	// closing is set by Close() so an intentional shutdown is not reported as
+	// a fatal connection loss (which would kill the process during stop).
+	closing atomic.Bool
 }
 
 // NewRabbitMQ connects to RabbitMQ and returns a wrapper.
@@ -27,7 +35,50 @@ func NewRabbitMQ(url string) (*RabbitMQ, error) {
 		conn.Close()
 		return nil, fmt.Errorf("rabbitmq channel failed: %w", err)
 	}
-	return &RabbitMQ{conn: conn, channel: ch}, nil
+	r := &RabbitMQ{conn: conn, channel: ch, fatalCh: make(chan error, 1)}
+	r.monitorConnection()
+	return r, nil
+}
+
+// Fatal returns a channel that emits once when the AMQP connection is lost.
+// A nil channel means the wrapper has no live connection to monitor.
+func (r *RabbitMQ) Fatal() <-chan error {
+	if r == nil {
+		return nil
+	}
+	return r.fatalCh
+}
+
+// monitorConnection watches both connection and channel close events.
+// The event is delivered non-blockingly so a slow/absent listener never
+// blocks the AMQP library's notification goroutine.
+func (r *RabbitMQ) monitorConnection() {
+	connClose := r.conn.NotifyClose(make(chan *amqp.Error, 1))
+	chClose := r.channel.NotifyClose(make(chan *amqp.Error, 1))
+	go func() {
+		select {
+		case err, ok := <-connClose:
+			if ok {
+				r.signalFatal(fmt.Errorf("rabbitmq connection closed: %w", err))
+			}
+		case err, ok := <-chClose:
+			if ok {
+				r.signalFatal(fmt.Errorf("rabbitmq channel closed: %w", err))
+			}
+		}
+	}()
+}
+
+// signalFatal delivers the first fatal event; later events are dropped.
+// Intentional shutdowns never produce a fatal signal.
+func (r *RabbitMQ) signalFatal(err error) {
+	if err == nil || r.closing.Load() {
+		return
+	}
+	select {
+	case r.fatalCh <- err:
+	default:
+	}
 }
 
 // Channel returns the underlying AMQP channel.
@@ -70,30 +121,24 @@ func (r *RabbitMQ) PublishJSON(exchange, routingKey string, body any) error {
 // Handler panics are recovered to prevent goroutine crashes.
 // Failed messages are requeued until they exceed the max retry duration (5min),
 // then dropped to prevent infinite requeue loops.
-// On connection loss, the consumer logs a fatal error so the process restarts
-// (via container orchestrator), since in-process reconnect would need to
-// re-declare all exchanges/queues/bindings.
+// On connection loss, Fatal() fires — the owner must exit non-zero so the
+// supervisor restarts the process. This consumer goroutine exits when the
+// channel closes; it never silently stops the service while staying "healthy".
 func (r *RabbitMQ) Consume(queueName, consumerTag string, handler func([]byte) error) error {
 	msgs, err := r.channel.Consume(queueName, consumerTag, false, false, false, false, nil)
 	if err != nil {
 		return fmt.Errorf("consume failed: %w", err)
 	}
 
-	// Monitor connection close — log error but don't kill the process.
-	// In production, implement reconnection with backoff + re-declare exchanges/queues.
-	// For now, log and let publish operations fail gracefully (they have 5s timeout).
-	go func() {
-		closeChan := r.conn.NotifyClose(make(chan *amqp.Error, 1))
-		if amqpErr, ok := <-closeChan; ok {
-			log.Printf("[RabbitMQ] connection lost on consumer %s: %v — publish operations will fail until reconnected", queueName, amqpErr)
-		}
-	}()
-
 	go func() {
 		for msg := range msgs {
 			r.handleMessage(msg, queueName, handler)
 		}
 		log.Printf("[RabbitMQ] consumer %s stopped (channel closed)", queueName)
+		// If the channel closed unexpectedly, ensure a fatal signal exists even
+		// if monitorConnection missed it. Close() sets closing first, so an
+		// intentional shutdown never reaches this path.
+		r.signalFatal(fmt.Errorf("rabbitmq consumer %s stopped", queueName))
 	}()
 	return nil
 }
@@ -123,12 +168,28 @@ func (r *RabbitMQ) handleMessage(msg amqp.Delivery, queueName string, handler fu
 	}
 }
 
-// Close closes the channel and connection.
+// Close closes the channel and connection. It marks the wrapper as closing
+// first so the fatal watcher does not kill the process during a graceful stop.
 func (r *RabbitMQ) Close() {
+	r.closing.Store(true)
 	if r.channel != nil {
 		r.channel.Close()
 	}
 	if r.conn != nil {
 		r.conn.Close()
+	}
+}
+
+// FailOnFatal exits the process with a non-zero status if the RabbitMQ
+// connection is lost. Services using long-lived consumers must call this in a
+// goroutine; the supervisor (systemd Restart=on-failure) then restarts them
+// with a fresh connection and re-declared topology.
+// It never returns for a healthy connection, so call as: go rmq.FailOnFatal().
+func (r *RabbitMQ) FailOnFatal() {
+	if r == nil {
+		return
+	}
+	if err, ok := <-r.Fatal(); ok {
+		log.Fatalf("[RabbitMQ] fatal connection error, exiting for supervisor restart: %v", err)
 	}
 }

@@ -67,6 +67,11 @@ func main() {
 	if err != nil {
 		log.Printf("rabbitmq connect failed: %v (MQ features disabled)", err)
 	}
+	// P0-4: exit non-zero on connection loss so systemd restarts us with a
+	// fresh connection and re-declared topology; never idle with dead consumers.
+	if rmq != nil {
+		go rmq.FailOnFatal()
+	}
 
 	// Setup MQ
 	if rmq != nil {
