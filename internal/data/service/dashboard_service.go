@@ -122,6 +122,18 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 		endTime = time.Now().Format("20060102")
 	}
 
+	// The analysis endpoint issues 7 serial ClickHouse queries. Cache the
+	// assembled result briefly so repeat dashboard loads stay cheap.
+	cacheKey := fmt.Sprintf("data:analysis:%d:%s:%s:%s", accountNo, code, startTime, endTime)
+	if s.rdb != nil {
+		if cached, err := s.rdb.Get(ctx, cacheKey).Result(); err == nil && cached != "" {
+			var cachedAnalysis vo.AnalysisVO
+			if json.Unmarshal([]byte(cached), &cachedAnalysis) == nil {
+				return &cachedAnalysis, nil
+			}
+		}
+	}
+
 	a := &vo.AnalysisVO{Code: code}
 
 	// Total PV/UV/NewUV
@@ -244,6 +256,12 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 				return nil, err
 			}
 			a.DailyTrend = append(a.DailyTrend, t)
+		}
+	}
+
+	if s.rdb != nil {
+		if data, err := json.Marshal(a); err == nil {
+			s.rdb.Set(ctx, cacheKey, string(data), dashboardCacheTTL)
 		}
 	}
 

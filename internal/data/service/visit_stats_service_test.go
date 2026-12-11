@@ -376,3 +376,50 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+// TestTrend_MinuteUsesPartitionPruning: wrapping start_time in
+// toYYYYMMDDhhmmss() disabled ClickHouse's partition pruning. The MINUTE
+// query must compare the bare column against parsed timestamp parameters.
+func TestTrend_MinuteUsesPartitionPruning(t *testing.T) {
+	var gotQuery string
+	conn := &fakeCHConn{
+		query: func(q string, _ ...any) (driver.Rows, error) {
+			gotQuery = q
+			return newFakeRows([]string{"dt", "new_uv", "uv", "pv", "ip"}), nil
+		},
+	}
+	svc := NewVisitStatsService(conn, nil)
+
+	_, err := svc.Trend(context.Background(), 1, "c1", "MINUTE", "20261211100000", "20261211101500")
+	require.NoError(t, err)
+	assert.Contains(t, gotQuery, "start_time >= parseDateTimeBestEffort")
+	assert.Contains(t, gotQuery, "start_time < parseDateTimeBestEffort")
+	assert.NotContains(t, gotQuery, "toYYYYMMDDhhmmss(start_time)")
+}
+
+// TestGetAnalysis_CacheHit: cached analysis is returned without touching
+// ClickHouse, mirroring GetDashboard's cache behavior.
+func TestGetAnalysis_CacheHit(t *testing.T) {
+	conn := &fakeCHConn{
+		queryRow: func(_ string, _ ...any) driver.Row {
+			t.Fatal("ClickHouse must not be queried on analysis cache hit")
+			return nil
+		},
+		query: func(_ string, _ ...any) (driver.Rows, error) {
+			t.Fatal("ClickHouse must not be queried on analysis cache hit")
+			return nil, nil
+		},
+	}
+	rdb := newDataRedis(t)
+	svc := NewVisitStatsService(conn, rdb)
+
+	cached := `{"code":"a3z3JYk0","totalPv":88,"totalUv":44,"newUv":12}`
+	require.NoError(t, rdb.Set(context.Background(),
+		"data:analysis:55:a3z3JYk0:20261201:20261211", cached, 0).Err())
+
+	a, err := svc.GetAnalysis(context.Background(), 55, "a3z3JYk0", "20261201", "20261211")
+	require.NoError(t, err)
+	assert.Equal(t, int64(88), a.TotalPV)
+	assert.Equal(t, int64(44), a.TotalUV)
+	assert.Equal(t, int64(12), a.NewUV)
+}

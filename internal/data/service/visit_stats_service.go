@@ -113,11 +113,14 @@ func (s *VisitStatsService) Trend(ctx context.Context, accountNo int64, code, tr
 				 GROUP BY dt ORDER BY dt ASC`
 		args = []any{accountNo, code, startTime}
 	case "MINUTE":
+		// Keep start_time bare on the left of the comparison: wrapping it in
+		// toYYYYMMDDhhmmss() prevented ClickHouse from pruning day partitions.
 		query = `SELECT toString(toMinute(start_time)) AS dt,
 				 sum(if(is_new = 1, uv, 0)) AS new_uv, sum(uv) AS uv_count,
 				 sum(pv) AS pv_count, count(DISTINCT ip) AS ip_count
 				 FROM visit_stats WHERE account_no = $1 AND code = $2
-				 AND toYYYYMMDDhhmmss(start_time) BETWEEN $3 AND $4
+				 AND start_time >= parseDateTimeBestEffort(toString($3))
+				 AND start_time < parseDateTimeBestEffort(toString($4))
 				 GROUP BY dt ORDER BY dt ASC`
 		args = []any{accountNo, code, startTime, endTime}
 	case "WEEK":

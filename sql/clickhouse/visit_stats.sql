@@ -1,4 +1,8 @@
 -- ClickHouse visit_stats table
+-- NOTE: ORDER BY was reordered to (account_no, code, start_time, ...) so
+-- per-account/per-code queries prune data faster. This is a DDL record for
+-- NEW deployments only — changing the sort key on an existing table requires
+-- a rebuild + data backfill and is explicitly out of scope for this change.
 -- This file is NOT executed by MySQL docker-entrypoint.
 -- Apply manually against ClickHouse HTTP port (8123):
 --   curl -X POST "http://<ch-host>:8123/?user=default&password=<pwd>" \
@@ -24,5 +28,5 @@ CREATE TABLE IF NOT EXISTS visit_stats.visit_stats
 )
 ENGINE = ReplacingMergeTree(ts)
 PARTITION BY toYYYYMMDD(start_time)
-ORDER BY (start_time, end_time, code, province, city, referer, is_new, ip, browser_name, os, device_type)
+ORDER BY (account_no, code, start_time, end_time, province, city, referer, is_new, ip, browser_name, os, device_type)
 SETTINGS index_granularity = 8192;
