@@ -137,8 +137,13 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 			// (not 403) and self-heals in seconds, which is the intended
 			// trade-off for keeping cache penetration protection.
 			if ctrl.rdb != nil {
-				ctrl.rdb.HSet(c, cacheKey, negativeCacheField, "1")
-				ctrl.rdb.Expire(c, cacheKey, negativeCacheTTL)
+				// P0-2: HSET + EXPIRE must be atomic. Two separate commands can
+				// leave a key with no TTL if the process dies between them —
+				// a negative cache without TTL would 404 forever.
+				if err := hSetWithTTL(c.Request.Context(), ctrl.rdb, cacheKey,
+					[]string{negativeCacheField, "1"}, negativeCacheTTL); err != nil {
+					log.Printf("[Dispatch] set negative cache for %s: %v", code, err)
+				}
 			}
 			c.String(http.StatusNotFound, "short link not found")
 			return
@@ -148,17 +153,19 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 		return
 	}
 
-	// Step 3: 写入 Redis 缓存
+	// Step 3: 写入 Redis 缓存（HSET + EXPIRE 原子，避免无 TTL 的永久脏缓存）
 	if ctrl.rdb != nil {
 		ctx := c.Request.Context()
-		ctrl.rdb.HSet(ctx, cacheKey,
+		fields := []string{
 			"url", shortLink.OriginalUrl,
-			"del", shortLink.Del,
+			"del", fmt.Sprintf("%d", shortLink.Del),
 			"state", shortLink.State,
 			"password", shortLink.Password,
 			"account_no", fmt.Sprintf("%d", shortLink.AccountNo),
-		)
-		ctrl.rdb.Expire(ctx, cacheKey, shortLinkCacheTTL)
+		}
+		if err := hSetWithTTL(ctx, ctrl.rdb, cacheKey, fields, shortLinkCacheTTL); err != nil {
+			log.Printf("[Dispatch] set redirect cache for %s: %v", code, err)
+		}
 	}
 
 	if shortLink.Del == 1 || shortLink.State == "LOCK" {
@@ -194,6 +201,27 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 
 	c.Redirect(http.StatusFound, originalUrl)
 }
+
+// hSetWithTTL writes a Redis hash and sets its expiry in a single atomic Lua
+// script. Splitting HSET and EXPIRE into two commands risks a key with no TTL
+// if the process dies between them — a permanent stale redirect cache (P0-2).
+func hSetWithTTL(ctx context.Context, rdb *redis.Client, key string, fieldValues []string, ttl time.Duration) error {
+	if rdb == nil {
+		return nil
+	}
+	args := make([]any, 0, len(fieldValues)+1)
+	args = append(args, ttl.Milliseconds())
+	for _, fv := range fieldValues {
+		args = append(args, fv)
+	}
+	return setHashWithTTL.Run(ctx, rdb, []string{key}, args...).Err()
+}
+
+var setHashWithTTL = redis.NewScript(`
+	redis.call('HSET', KEYS[1], unpack(ARGV, 2))
+	redis.call('PEXPIRE', KEYS[1], ARGV[1])
+	return 1
+`)
 
 // sendVisitLog sends visit log to Kafka asynchronously.
 // Matches Java's LogServiceImpl.recordShortLinkLog: ip, ts, event=SHORT_LINK_TYPE, bizId=code, data={user-agent, referer, accountNo}.

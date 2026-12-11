@@ -183,3 +183,57 @@ func TestDispatch_RealDeleteStillForbidden(t *testing.T) {
 		t.Errorf("deleted link = %d, want 403", w.Code)
 	}
 }
+
+// TestHSetWithTTL_Atomic verifies the P0-2 fix: a single Lua script writes all
+// fields AND sets the expiry. A plain HSET+EXPIRE pair can leave a key with no
+// TTL if the process dies in between, causing a permanent stale redirect.
+func TestHSetWithTTL_Atomic(t *testing.T) {
+	f := newDispatchFixture(t)
+	key := constant.FormatShortLinkCacheKey("0atomi00")
+
+	err := hSetWithTTL(t.Context(), f.rdb, key,
+		[]string{"url", "https://example.com", "del", "0", "state", "ACTIVE"},
+		15*time.Second,
+	)
+	if err != nil {
+		t.Fatalf("hSetWithTTL: %v", err)
+	}
+
+	got, err := f.rdb.HGetAll(t.Context(), key).Result()
+	if err != nil {
+		t.Fatalf("HGetAll: %v", err)
+	}
+	if got["url"] != "https://example.com" || got["del"] != "0" || got["state"] != "ACTIVE" {
+		t.Errorf("fields = %v, want url/del/state written", got)
+	}
+	ttl := f.rdb.TTL(t.Context(), key).Val()
+	if ttl <= 0 || ttl > 15*time.Second {
+		t.Errorf("TTL = %v, want (0, 15s]", ttl)
+	}
+}
+
+// TestDispatch_PositiveCacheHasTTL guards the hot path: a DB-hit redirect
+// must be cached with a TTL, otherwise a deleted/locked link would keep
+// serving its old target forever.
+func TestDispatch_PositiveCacheHasTTL(t *testing.T) {
+	f := newDispatchFixture(t)
+	code := "0ttlok0a" // valid shard: db 0, table a
+	f.insertLink(t, code, "https://example.com/target")
+
+	w := f.request(code)
+	if w.Code != http.StatusFound {
+		t.Fatalf("dispatch = %d, want 302 (body=%s)", w.Code, w.Body.String())
+	}
+
+	key := constant.FormatShortLinkCacheKey(code)
+	got, err := f.rdb.HGetAll(t.Context(), key).Result()
+	if err != nil {
+		t.Fatalf("HGetAll: %v", err)
+	}
+	if got["url"] != "https://example.com/target" {
+		t.Errorf("cached url = %q, want target", got["url"])
+	}
+	if ttl := f.rdb.TTL(t.Context(), key).Val(); ttl <= 0 || ttl > shortLinkCacheTTL {
+		t.Errorf("positive cache TTL = %v, want (0, %v]", ttl, shortLinkCacheTTL)
+	}
+}
