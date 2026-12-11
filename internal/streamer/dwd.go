@@ -3,6 +3,7 @@ package streamer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -20,6 +21,10 @@ const (
 	dwdTopic   = "dwd_link_visit_topic"
 	dwdGroupID = "dwd_short_link_group"
 )
+
+// errVisitorState marks a transient visitor-state failure (Redis down).
+// Such messages must not be offset-committed; malformed events are skipped.
+var errVisitorState = errors.New("visitor state unavailable")
 
 // DWDJob reads from ODS, enriches events, writes to DWD.
 type DWDJob struct {
@@ -66,7 +71,15 @@ func (j *DWDJob) Run(ctx context.Context) {
 
 		result, err := j.process(ctx, msg.Value)
 		if err != nil {
-			log.Printf("[DWD] process error: %v", err)
+			if errors.Is(err, errVisitorState) {
+				// Redis/state failure: leave the offset uncommitted so Kafka
+				// redelivers instead of recording a wrong is_new value.
+				log.Printf("[DWD] transient process error: %v (offset not committed)", err)
+				time.Sleep(time.Second)
+				continue
+			}
+			// Permanent errors (e.g. malformed JSON) must not block the partition.
+			log.Printf("[DWD] skip invalid message: %v", err)
 			j.reader.CommitMessages(ctx, msg)
 			continue
 		}
@@ -107,8 +120,12 @@ func (j *DWDJob) process(ctx context.Context, raw []byte) (string, error) {
 	referer := extractReferer(obj)
 	obj["referer"] = referer
 
-	// New/old visitor detection via Redis
-	isNew := j.checkNewVisitor(ctx, udid, obj)
+	// New/old visitor detection via Redis. A state failure must surface so
+	// the caller leaves the Kafka offset uncommitted for redelivery.
+	isNew, err := j.checkNewVisitor(ctx, udid, obj)
+	if err != nil {
+		return "", err
+	}
 	obj["is_new"] = isNew
 
 	result, _ := json.Marshal(obj)
@@ -151,10 +168,12 @@ func extractReferer(obj map[string]any) string {
 }
 
 // checkNewVisitor determines if the visitor is new (1) or returning (0).
-// Uses Redis to track the last visit date per device ID.
-func (j *DWDJob) checkNewVisitor(ctx context.Context, udid string, obj map[string]any) int {
+// Uses Redis to track the last visit date per device ID. Any Redis failure
+// returns errVisitorState so the caller can redeliver; fail-open here used
+// to mark every visitor as new during an outage and inflate PV/UV reports.
+func (j *DWDJob) checkNewVisitor(ctx context.Context, udid string, obj map[string]any) (int, error) {
 	if udid == "" {
-		return 1
+		return 1, nil
 	}
 
 	ts, _ := obj["ts"].(float64)
@@ -164,21 +183,23 @@ func (j *DWDJob) checkNewVisitor(ctx context.Context, udid string, obj map[strin
 	visitorTTL := 30 * 24 * time.Hour // 30 days TTL to prevent Redis unbounded growth
 
 	stored, err := j.rdb.Get(ctx, redisKey).Result()
-	if err == redis.Nil {
-		// First time visitor
-		j.rdb.Set(ctx, redisKey, currentDate, visitorTTL)
-		return 1
-	}
-	if err != nil {
-		log.Printf("[DWD] Redis GET error: %v", err)
-		return 1
+	switch {
+	case err == redis.Nil:
+		if err := j.rdb.Set(ctx, redisKey, currentDate, visitorTTL).Err(); err != nil {
+			return 0, fmt.Errorf("%w: set first visit: %v", errVisitorState, err)
+		}
+		return 1, nil
+	case err != nil:
+		return 0, fmt.Errorf("%w: get visitor: %v", errVisitorState, err)
 	}
 
 	if strings.EqualFold(stored, currentDate) {
-		return 0 // returning visitor
+		return 0, nil // returning visitor
 	}
 
 	// Different day => new visitor, update state
-	j.rdb.Set(ctx, redisKey, currentDate, visitorTTL)
-	return 1
+	if err := j.rdb.Set(ctx, redisKey, currentDate, visitorTTL).Err(); err != nil {
+		return 0, fmt.Errorf("%w: set visitor: %v", errVisitorState, err)
+	}
+	return 1, nil
 }

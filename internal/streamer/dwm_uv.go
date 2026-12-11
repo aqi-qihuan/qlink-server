@@ -134,7 +134,11 @@ func (j *DWMUVJob) checkUniqueVisitor(ctx context.Context, raw []byte) (bool, er
 		return false, nil
 	}
 
-	// Different date → update and count as unique
-	j.rdb.Set(ctx, redisKey, currentDate, uvTTL)
+	// Different date → update and count as unique. A failed refresh must
+	// surface so Kafka redelivers; returning true here would either drop
+	// the visitor's next event or miscount UV during a Redis outage.
+	if err := j.rdb.Set(ctx, redisKey, currentDate, uvTTL).Err(); err != nil {
+		return false, fmt.Errorf("redis SET failed: %w", err)
+	}
 	return true, nil
 }

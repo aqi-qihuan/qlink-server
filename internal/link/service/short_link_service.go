@@ -436,33 +436,36 @@ func (s *ShortLinkService) GetLinkSummary(accountNo int64) (*linkvo.LinkSummaryV
 	result := &linkvo.LinkSummaryVO{}
 	today := time.Now().Format("2006-01-02")
 
-	// Count across all 3 shard tables (0, 1, a) using sharding.RouteShortLink prefixes
-	var prefixes = []string{"0", "1", "a"}
-	for _, prefix := range prefixes {
+	// Iterate DB shards × table shards. The old code used the DB prefixes
+	// ["0","1","a"] as table suffixes, querying a non-existent short_link_1
+	// and failing the whole summary; only table suffix "0" and "a" exist.
+	for _, prefix := range sharding.DBPrefixList {
 		dbIdx := sharding.GetDBIndexByPrefix(prefix)
-		tableName := fmt.Sprintf("short_link_%s", prefix)
+		for _, suffix := range sharding.TableSuffixList {
+			tableName := sharding.GetTableName("short_link", suffix)
 
-		// Total (del=0)
-		var total int64
-		if err := s.dbs[dbIdx].Table(tableName).Where("account_no = ? AND del = 0", accountNo).Count(&total).Error; err != nil {
-			return nil, fmt.Errorf("query total failed: %w", err)
+			// Total (del=0)
+			var total int64
+			if err := s.dbs[dbIdx].Table(tableName).Where("account_no = ? AND del = 0", accountNo).Count(&total).Error; err != nil {
+				return nil, fmt.Errorf("query total failed: %w", err)
+			}
+
+			// Active
+			var active int64
+			if err := s.dbs[dbIdx].Table(tableName).Where("account_no = ? AND state = 'ACTIVE' AND del = 0", accountNo).Count(&active).Error; err != nil {
+				return nil, fmt.Errorf("query active failed: %w", err)
+			}
+
+			// Today created
+			var todayCreated int64
+			if err := s.dbs[dbIdx].Table(tableName).Where("account_no = ? AND gmt_create >= ? AND del = 0", accountNo, today).Count(&todayCreated).Error; err != nil {
+				return nil, fmt.Errorf("query today created failed: %w", err)
+			}
+
+			result.TotalLinks += total
+			result.ActiveLinks += active
+			result.TodayCreated += todayCreated
 		}
-
-		// Active
-		var active int64
-		if err := s.dbs[dbIdx].Table(tableName).Where("account_no = ? AND state = 'ACTIVE' AND del = 0", accountNo).Count(&active).Error; err != nil {
-			return nil, fmt.Errorf("query active failed: %w", err)
-		}
-
-		// Today created
-		var todayCreated int64
-		if err := s.dbs[dbIdx].Table(tableName).Where("account_no = ? AND gmt_create >= ? AND del = 0", accountNo, today).Count(&todayCreated).Error; err != nil {
-			return nil, fmt.Errorf("query today created failed: %w", err)
-		}
-
-		result.TotalLinks += total
-		result.ActiveLinks += active
-		result.TodayCreated += todayCreated
 	}
 
 	return result, nil

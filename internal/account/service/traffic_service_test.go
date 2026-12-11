@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -261,7 +262,7 @@ func TestHandleOrderPay(t *testing.T) {
 }
 
 // TestHandleFreeInit: registration event creates the 10/day free pack that
-// expires today.
+// expires today, with a unique out_trade_no instead of the old constant.
 func TestHandleFreeInit(t *testing.T) {
 	svc, _ := newTrafficSvc(t)
 	const accountNo = int64(100)
@@ -275,13 +276,35 @@ func TestHandleFreeInit(t *testing.T) {
 	var pack accountmodel.TrafficDO
 	require.NoError(t, svc.dbs[0].Table("traffic_0").Where("account_no = ?", accountNo).First(&pack).Error)
 	assert.Equal(t, 10, pack.DayLimit)
-	assert.Equal(t, "free_init", pack.OutTradeNo)
+	assert.True(t, strings.HasPrefix(pack.OutTradeNo, fmt.Sprintf("free_init_%d_", accountNo)), "outTradeNo=%q", pack.OutTradeNo)
 	assert.Equal(t, "FIRST", pack.Level)
 
 	// Free pack expires today → not usable tomorrow
 	expiry := pack.ExpiredDate
 	require.NotNil(t, expiry)
 	assert.WithinDuration(t, time.Now(), *expiry, time.Minute)
+}
+
+// TestHandleFreeInit_RedeliveryIsIdempotent: MQ redelivery of the registration
+// event must not create duplicate packs (the old constant trade no also
+// collided on uk_trade_no).
+func TestHandleFreeInit_RedeliveryIsIdempotent(t *testing.T) {
+	svc, _ := newTrafficSvc(t)
+	const accountNo = int64(100)
+	msg := &model.EventMessage{EventMessageType: "TRAFFIC_FREE_INIT", AccountNo: accountNo}
+	for i := 0; i < 3; i++ {
+		require.NoError(t, svc.HandleTrafficMessage(msg))
+	}
+
+	var count int64
+	require.NoError(t, svc.dbs[0].Table("traffic_0").Where("account_no = ?", accountNo).Count(&count).Error)
+	assert.Equal(t, int64(1), count, "redelivery must not create duplicate free packs")
+}
+
+func TestFreeTradeNo_UniqueAndFitsColumn(t *testing.T) {
+	a, b := freeTradeNo(100), freeTradeNo(100)
+	assert.NotEqual(t, a, b)
+	assert.LessOrEqual(t, len(a), 64, "out_trade_no is varchar(64)")
 }
 
 // TestClaimFree_IdempotentPerDay: the Redis SETNX lock allows only one

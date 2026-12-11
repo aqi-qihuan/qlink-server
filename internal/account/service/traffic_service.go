@@ -28,6 +28,14 @@ func getTrafficTableName(accountNo int64) string {
 	return fmt.Sprintf("traffic_%d", getTrafficDBIndex(accountNo))
 }
 
+// freeTradeNo builds a collision-free out_trade_no for free traffic packs.
+// traffic.uk_trade_no is (out_trade_no, account_no): the old constant
+// "free_init" made the second free pack for the same account fail with
+// a duplicate-key error. Format stays well under the column's varchar(64).
+func freeTradeNo(accountNo int64) string {
+	return fmt.Sprintf("free_init_%d_%s_%d", accountNo, time.Now().Format("20060102"), util.GenerateSnowflakeID())
+}
+
 type TrafficService struct {
 	dbs            []*gorm.DB // 2 datasources: traffic_0, traffic_1
 	rdb            *redis.Client
@@ -307,6 +315,21 @@ func (s *TrafficService) handleOrderPay(eventMsg *model.EventMessage) error {
 func (s *TrafficService) handleFreeInit(eventMsg *model.EventMessage) error {
 	accountNo := eventMsg.AccountNo
 	today := time.Now()
+	ctx := context.Background()
+
+	// MQ is at-least-once: a redelivered registration event must not create
+	// a second free pack. Use a daily lock, released if the insert fails so
+	// a transient DB error can be retried.
+	todayStr := today.Format("2006-01-02")
+	initKey := fmt.Sprintf("traffic:free:init:%d:%s", accountNo, todayStr)
+	ok, err := s.rdb.SetNX(ctx, initKey, "1", time.Duration(util.GetRemainSecondsToday())*time.Second).Result()
+	if err != nil {
+		return fmt.Errorf("redis error: %w", err)
+	}
+	if !ok {
+		log.Printf("[MQ] free init already processed today for account %d, skip", accountNo)
+		return nil
+	}
 
 	// Free product: 10 links/day, expires today
 	traffic := accountmodel.TrafficDO{
@@ -314,7 +337,7 @@ func (s *TrafficService) handleFreeInit(eventMsg *model.EventMessage) error {
 		DayUsed:     0,
 		TotalLimit:  0,
 		AccountNo:   accountNo,
-		OutTradeNo:  "free_init",
+		OutTradeNo:  freeTradeNo(accountNo),
 		Level:       string(enums.TRAFFIC_FIRST),
 		ExpiredDate: &today,
 		PluginType:  "short_link",
@@ -324,10 +347,11 @@ func (s *TrafficService) handleFreeInit(eventMsg *model.EventMessage) error {
 	dbIdx := getTrafficDBIndex(accountNo)
 	tableName := getTrafficTableName(accountNo)
 	if err := s.dbs[dbIdx].Table(tableName).Create(&traffic).Error; err != nil {
+		s.rdb.Del(ctx, initKey)
 		log.Printf("[MQ] insert free traffic error: %v", err)
 		return err
 	}
-	log.Printf("[MQ] created free traffic pack for account %d", accountNo)
+	log.Printf("[MQ] created free traffic pack for account %d, outTradeNo=%s", accountNo, traffic.OutTradeNo)
 	return nil
 }
 
@@ -413,7 +437,7 @@ func (s *TrafficService) ClaimFree(accountNo int64) error {
 		DayUsed:     0,
 		TotalLimit:  product.TotalTimes,
 		AccountNo:   accountNo,
-		OutTradeNo:  "free_init",
+		OutTradeNo:  freeTradeNo(accountNo),
 		Level:       product.Level,
 		ExpiredDate: &expiry,
 		PluginType:  product.PluginType,

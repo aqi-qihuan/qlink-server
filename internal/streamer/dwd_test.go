@@ -2,7 +2,13 @@ package streamer
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 )
 
 // Golden vectors cross-validated with production: the Redis key
@@ -129,4 +135,54 @@ func deepCloneEvent(t *testing.T, src map[string]any) map[string]any {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	return dst
+}
+
+// TestCheckNewVisitor_RedisFailureNoFailOpen: a Redis outage must not mark
+// every visitor as new — that inflated the new-visitor metric in reports.
+func TestCheckNewVisitor_RedisFailureNoFailOpen(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	mr.Close()
+
+	j := &DWDJob{rdb: rdb}
+	obj := map[string]any{"ts": float64(time.Now().UnixMilli())}
+	isNew, err := j.checkNewVisitor(t.Context(), "UDID-DOWN", obj)
+	if !errors.Is(err, errVisitorState) {
+		t.Fatalf("want errVisitorState, got isNew=%v err=%v", isNew, err)
+	}
+	if isNew != 0 {
+		t.Error("must not invent a visitor result on state failure")
+	}
+}
+
+func TestCheckNewVisitor_FirstAndReturning(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { rdb.Close() })
+
+	j := &DWDJob{rdb: rdb}
+	obj := map[string]any{"ts": float64(time.Now().UnixMilli())}
+	first, err := j.checkNewVisitor(t.Context(), "UDID-OK", obj)
+	if err != nil || first != 1 {
+		t.Fatalf("first visit: isNew=%d err=%v", first, err)
+	}
+	repeat, err := j.checkNewVisitor(t.Context(), "UDID-OK", obj)
+	if err != nil || repeat != 0 {
+		t.Fatalf("repeat visit: isNew=%d err=%v", repeat, err)
+	}
+	if ttl := mr.TTL("streamer:visitor:UDID-OK"); ttl <= 0 {
+		t.Errorf("visitor key must carry a TTL, got %v", ttl)
+	}
+}
+
+func TestProcess_RedisFailurePropagates(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	mr.Close()
+
+	j := &DWDJob{rdb: rdb}
+	raw := []byte(fmt.Sprintf(`{"ip":"1.2.3.4","event":"SHORT_LINK_TYPE","bizId":"code1","ts":%d}`, time.Now().UnixMilli()))
+	if _, err := j.process(t.Context(), raw); !errors.Is(err, errVisitorState) {
+		t.Fatalf("process must surface the transient error so offset is not committed, got %v", err)
+	}
 }
