@@ -167,7 +167,7 @@ func (ctrl *VisitStatsController) Dashboard(c *gin.Context) {
 		return
 	}
 
-	result, err := ctrl.svc.GetDashboard(c.Request.Context(), loginUser.AccountNo, req.StartTime, req.EndTime)
+	result, err := ctrl.svc.GetDashboard(c.Request.Context(), loginUser.AccountNo, req.Code, req.StartTime, req.EndTime)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return

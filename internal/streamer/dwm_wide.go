@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -120,10 +121,31 @@ func (j *DWMWideJob) process(ctx context.Context, raw []byte) ([]byte, error) {
 	return json.Marshal(wide)
 }
 
+// parseInt64Value accepts every representation seen across Java/Go producers:
+// json.Number (preferred, lossless), string (legacy), and float64 (older JSON).
+func parseInt64Value(v any) int64 {
+	switch n := v.(type) {
+	case json.Number:
+		id, _ := strconv.ParseInt(string(n), 10, 64)
+		return id
+	case string:
+		id, _ := strconv.ParseInt(n, 10, 64)
+		return id
+	case float64:
+		return int64(n)
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	default:
+		return 0
+	}
+}
+
 // parseAndEnrichDevice extracts device info from User-Agent.
 func parseAndEnrichDevice(raw []byte) (ShortLinkWide, error) {
 	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil {
+	if err := decodeJSONUseNumber(raw, &obj); err != nil {
 		return ShortLinkWide{}, err
 	}
 
@@ -135,22 +157,10 @@ func parseAndEnrichDevice(raw []byte) (ShortLinkWide, error) {
 
 	browserName, os, osVersion, deviceType, manufacturer := parseUserAgent(ua)
 
-	var accountNo int64
-	if data != nil {
-		if an, ok := data["accountNo"].(float64); ok {
-			accountNo = int64(an)
-		}
-	}
+	accountNo := parseInt64Value(data["accountNo"])
 
-	var ts int64
-	if t, ok := obj["ts"].(float64); ok {
-		ts = int64(t)
-	}
-
-	var isNew int
-	if n, ok := obj["is_new"].(float64); ok {
-		isNew = int(n)
-	}
+	ts := parseInt64Value(obj["ts"])
+	isNew := int(parseInt64Value(obj["is_new"]))
 
 	wide := ShortLinkWide{
 		VisitTime:          ts,

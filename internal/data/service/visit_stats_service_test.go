@@ -257,14 +257,51 @@ func TestGetDashboard_CacheHit(t *testing.T) {
 	svc := NewVisitStatsService(conn, rdb)
 
 	cached := `{"totalPv":100,"totalUv":42,"totalIpCount":9,"todayPv":7,"todayUv":3,"todayNewUv":1,"topLinks":[{"code":"a","pvCount":5}]}`
-	require.NoError(t, rdb.Set(context.Background(), "data:dashboard:55:20260901:20260930", cached, 0).Err())
+	require.NoError(t, rdb.Set(context.Background(), "data:dashboard:55::20260901:20260930", cached, 0).Err())
 
-	d, err := svc.GetDashboard(context.Background(), 55, "20260901", "20260930")
+	d, err := svc.GetDashboard(context.Background(), 55, "", "20260901", "20260930")
 	require.NoError(t, err)
 	assert.Equal(t, int64(100), d.TotalPV)
 	assert.Equal(t, int64(42), d.TotalUV)
 	require.Len(t, d.TopLinks, 1)
 	assert.Equal(t, "a", d.TopLinks[0].Code)
+}
+
+// TestGetDashboard_CodeFilter: per-link dashboard must add `AND code = $N`
+// and pass the code value to ClickHouse; otherwise the stats popup sees
+// account-wide zeros for a single short link.
+func TestGetDashboard_CodeFilter(t *testing.T) {
+	var seenQueries []string
+	var seenArgs [][]any
+	conn := &fakeCHConn{
+		queryRow: func(q string, args ...any) driver.Row {
+			seenQueries = append(seenQueries, q)
+			seenArgs = append(seenArgs, args)
+			if contains(q, "count(DISTINCT ip)") || contains(q, "is_new=1") {
+				return &fakeRow{row: []any{int64(3), int64(2), int64(1)}}
+			}
+			return &fakeRow{row: []any{int64(0), int64(0), int64(0)}}
+		},
+		query: func(q string, args ...any) (driver.Rows, error) {
+			seenQueries = append(seenQueries, q)
+			seenArgs = append(seenArgs, args)
+			return newFakeRows([]string{"dt", "pv", "uv"}, []any{"20261211", int64(3), int64(2)}), nil
+		},
+	}
+	svc := NewVisitStatsService(conn, nil)
+
+	d, err := svc.GetDashboard(context.Background(), 55, "a3z3JYk0", "20261201", "20261211")
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), d.TotalPV)
+
+	codeFiltered := 0
+	for i, q := range seenQueries {
+		if contains(q, "AND code = $") {
+			codeFiltered++
+			assert.Contains(t, seenArgs[i], "a3z3JYk0", "code must be passed to ClickHouse")
+		}
+	}
+	assert.GreaterOrEqual(t, codeFiltered, 2, "total/today queries must filter by code")
 }
 
 // TestGetDashboard_DefaultRangeAndAssembly: empty time range defaults to
@@ -301,7 +338,7 @@ func TestGetDashboard_DefaultRangeAndAssembly(t *testing.T) {
 	rdb := newDataRedis(t)
 	svc := NewVisitStatsService(conn, rdb)
 
-	d, err := svc.GetDashboard(context.Background(), 55, "", "")
+	d, err := svc.GetDashboard(context.Background(), 55, "", "", "")
 	require.NoError(t, err)
 
 	// Default range applied: start = 30 days ago, end = today
@@ -324,7 +361,7 @@ func TestGetDashboard_DefaultRangeAndAssembly(t *testing.T) {
 
 	// Result cached under the default-range key
 	cached, err := rdb.Get(context.Background(),
-		fmt.Sprintf("data:dashboard:55:%s:%s", wantStart, wantEnd)).Result()
+		fmt.Sprintf("data:dashboard:55::%s:%s", wantStart, wantEnd)).Result()
 	require.NoError(t, err)
 	assert.Contains(t, cached, `"totalPv":500`)
 }
@@ -354,7 +391,7 @@ func TestDailyTrendSQLCastsDateToString(t *testing.T) {
 	}
 	svc := NewVisitStatsService(conn, newDataRedis(t))
 	// Scan errors from column-count mismatch are irrelevant: only the SQL text is under test.
-	_, _ = svc.GetDashboard(context.Background(), 1, "", "")
+	_, _ = svc.GetDashboard(context.Background(), 1, "", "", "")
 	_, _ = svc.GetAnalysis(context.Background(), 1, "c", "", "")
 	_, _ = svc.Trend(context.Background(), 1, "c", "DAY", "", "")
 

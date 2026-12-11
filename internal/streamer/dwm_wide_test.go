@@ -103,6 +103,30 @@ func TestExtractOSVersion(t *testing.T) {
 	}
 }
 
+// TestParseAccountNo_LegacyString: old producers sent accountNo as a JSON
+// string. Snowflake IDs exceed JS safe-integer range, so ParseInt must be
+// used (float64 conversion would silently corrupt the value).
+func TestParseAccountNo_LegacyString(t *testing.T) {
+	const snowflake int64 = 650028960930857170
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"string", `{"data":{"accountNo":"650028960930857170"},"bizId":"c1","ts":1}`},
+		{"number", `{"data":{"accountNo":650028960930857170},"bizId":"c1","ts":1}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wide, err := parseAndEnrichDevice([]byte(tc.raw))
+			if err != nil {
+				t.Fatalf("parseAndEnrichDevice: %v", err)
+			}
+			if wide.AccountNo != snowflake {
+				t.Fatalf("AccountNo = %d, want %d (lossless parse)", wide.AccountNo, snowflake)
+			}
+		})
+	}
+}
+
 // TestParseAndEnrichDevice verifies the DWD→DWM-Wide field mapping on a
 // realistic ODS/DWD message. This is the exact shape produced by
 // link.sendVisitLog + DWD.process (udid/referer/is_new injected).

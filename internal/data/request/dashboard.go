@@ -2,6 +2,7 @@ package request
 
 // DashboardRequest is the body for POST /api/visit_stats/v1/dashboard.
 type DashboardRequest struct {
+	Code      string `json:"code"`      // optional; empty = all links of the account
 	StartTime string `json:"startTime"` // YYYYMMDD, default 30 days ago
 	EndTime   string `json:"endTime"`   // YYYYMMDD, default today
 }

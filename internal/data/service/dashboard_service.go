@@ -14,7 +14,7 @@ const dashboardCacheTTL = 60 * time.Second
 
 // GetDashboard returns aggregated dashboard stats for a user account.
 // Results are cached in Redis for 60 seconds to reduce ClickHouse load.
-func (s *VisitStatsService) GetDashboard(ctx context.Context, accountNo int64, startTime, endTime string) (*vo.DashboardVO, error) {
+func (s *VisitStatsService) GetDashboard(ctx context.Context, accountNo int64, code, startTime, endTime string) (*vo.DashboardVO, error) {
 
 	// Default range: last 30 days — resolved BEFORE the cache key is built,
 	// so an empty-range request caches under its resolved dates
@@ -27,8 +27,16 @@ func (s *VisitStatsService) GetDashboard(ctx context.Context, accountNo int64, s
 		endTime = time.Now().Format("20060102")
 	}
 
+	// Optional per-code filter: empty means all links of this account.
+	codeFilter := ""
+	rangeArgs := []any{accountNo, startTime, endTime}
+	if code != "" {
+		codeFilter = " AND code = $4"
+		rangeArgs = append(rangeArgs, code)
+	}
+
 	// Check Redis cache first
-	cacheKey := constant.RedisKey(fmt.Sprintf("data:dashboard:%d:%s:%s", accountNo, startTime, endTime))
+	cacheKey := constant.RedisKey(fmt.Sprintf("data:dashboard:%d:%s:%s:%s", accountNo, code, startTime, endTime))
 	if s.rdb != nil {
 		cached, err := s.rdb.Get(ctx, cacheKey).Result()
 		if err == nil && cached != "" {
@@ -47,17 +55,23 @@ func (s *VisitStatsService) GetDashboard(ctx context.Context, accountNo int64, s
 	err := s.conn.QueryRow(ctx,
 		`SELECT toInt64(sum(pv)), toInt64(sum(uv)), toInt64(count(DISTINCT ip))
 		 FROM visit_stats WHERE account_no = $1
-		 AND toYYYYMMDD(start_time) BETWEEN $2 AND $3`,
-		accountNo, startTime, endTime).Scan(&d.TotalPV, &d.TotalUV, &d.TotalIPCount)
+		 AND toYYYYMMDD(start_time) BETWEEN $2 AND $3`+codeFilter,
+		rangeArgs...).Scan(&d.TotalPV, &d.TotalUV, &d.TotalIPCount)
 	if err != nil {
 		return nil, fmt.Errorf("dashboard total stats: %w", err)
 	}
 
 	// Today's stats
+	todayFilter := ""
+	todayArgs := []any{accountNo, today}
+	if code != "" {
+		todayFilter = " AND code = $3"
+		todayArgs = append(todayArgs, code)
+	}
 	err = s.conn.QueryRow(ctx,
 		`SELECT toInt64(sum(pv)), toInt64(sum(uv)), toInt64(sum(if(is_new=1, uv, 0)))
-		 FROM visit_stats WHERE account_no = $1 AND toYYYYMMDD(start_time) = $2`,
-		accountNo, today).Scan(&d.TodayPV, &d.TodayUV, &d.TodayNewUV)
+		 FROM visit_stats WHERE account_no = $1 AND toYYYYMMDD(start_time) = $2`+todayFilter,
+		todayArgs...).Scan(&d.TodayPV, &d.TodayUV, &d.TodayNewUV)
 	if err != nil {
 		return nil, fmt.Errorf("dashboard today stats: %w", err)
 	}
@@ -66,9 +80,9 @@ func (s *VisitStatsService) GetDashboard(ctx context.Context, accountNo int64, s
 	rows, err := s.conn.Query(ctx,
 		`SELECT code, toInt64(sum(pv)) AS pv_count FROM visit_stats
 		 WHERE account_no = $1
-		 AND toYYYYMMDD(start_time) BETWEEN $2 AND $3
+		 AND toYYYYMMDD(start_time) BETWEEN $2 AND $3`+codeFilter+`
 		 GROUP BY code ORDER BY pv_count DESC LIMIT 10`,
-		accountNo, startTime, endTime)
+		rangeArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("dashboard top links: %w", err)
 	}
@@ -84,12 +98,18 @@ func (s *VisitStatsService) GetDashboard(ctx context.Context, accountNo int64, s
 	// Daily trend (last 7 days within range for chart)
 	trendStart := time.Now().AddDate(0, 0, -7).Format("20060102")
 	trendEnd := endTime
+	trendArgs := []any{accountNo, trendStart, trendEnd}
+	trendFilter := ""
+	if code != "" {
+		trendFilter = " AND code = $4"
+		trendArgs = append(trendArgs, code)
+	}
 	trendRows, err := s.conn.Query(ctx,
 		`SELECT toString(toYYYYMMDD(start_time)) AS dt, toInt64(sum(pv)) AS pv_count, toInt64(sum(uv)) AS uv_count
 		 FROM visit_stats WHERE account_no = $1
-		 AND toYYYYMMDD(start_time) BETWEEN $2 AND $3
+		 AND toYYYYMMDD(start_time) BETWEEN $2 AND $3`+trendFilter+`
 		 GROUP BY dt ORDER BY dt ASC`,
-		accountNo, trendStart, trendEnd)
+		trendArgs...)
 	if err != nil {
 		// Non-fatal: trend is bonus data
 		return d, nil

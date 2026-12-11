@@ -17,6 +17,14 @@ import (
 	"github.com/aqi/qlink-server/internal/common/util"
 )
 
+// decodeJSONUseNumber preserves large integer IDs (e.g. 18-digit accountNo)
+// as json.Number instead of float64, which would lose precision.
+func decodeJSONUseNumber(raw []byte, dst any) error {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	return dec.Decode(dst)
+}
+
 const (
 	odsTopic   = "ods_link_visit_topic"
 	dwdTopic   = "dwd_link_visit_topic"
@@ -109,7 +117,7 @@ func (j *DWDJob) Stop() {
 
 func (j *DWDJob) process(ctx context.Context, raw []byte) (string, error) {
 	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil {
+	if err := decodeJSONUseNumber(raw, &obj); err != nil {
 		return "", fmt.Errorf("json parse: %w", err)
 	}
 

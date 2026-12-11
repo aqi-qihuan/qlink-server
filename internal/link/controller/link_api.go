@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/aqi/qlink-server/internal/common/constant"
@@ -94,7 +95,8 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 				c.Redirect(http.StatusFound, "/preview/"+code)
 				return
 			}
-			ctrl.sendVisitLog(c, code, cached["account_no"])
+			cachedAccountNo, _ := strconv.ParseInt(cached["account_no"], 10, 64)
+			ctrl.sendVisitLog(c, code, cachedAccountNo)
 			originalUrl := util.RemoveUrlPrefix(cached["url"])
 			c.Redirect(http.StatusFound, originalUrl)
 			return
@@ -179,7 +181,7 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 
 	// Record visit log AFTER status checks pass — previously it was recorded
 	// before, causing PV/UV inflation for locked/inactive links.
-	ctrl.sendVisitLog(c, code, fmt.Sprintf("%d", shortLink.AccountNo))
+	ctrl.sendVisitLog(c, code, shortLink.AccountNo)
 
 	// Password check: redirect to preview page instead of target URL
 	if shortLink.Password != "" {
@@ -225,7 +227,7 @@ var setHashWithTTL = redis.NewScript(`
 
 // sendVisitLog sends visit log to Kafka asynchronously.
 // Matches Java's LogServiceImpl.recordShortLinkLog: ip, ts, event=SHORT_LINK_TYPE, bizId=code, data={user-agent, referer, accountNo}.
-func (ctrl *LinkApiController) sendVisitLog(c *gin.Context, code string, accountNo string) {
+func (ctrl *LinkApiController) sendVisitLog(c *gin.Context, code string, accountNo int64) {
 	if ctrl.kafka == nil {
 		return
 	}
