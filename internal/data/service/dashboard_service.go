@@ -69,9 +69,9 @@ func (s *VisitStatsService) GetDashboard(ctx context.Context, accountNo int64, c
 		todayArgs = append(todayArgs, code)
 	}
 	err = s.conn.QueryRow(ctx,
-		`SELECT toInt64(sum(pv)), toInt64(sum(uv)), toInt64(sum(if(is_new=1, uv, 0)))
+		`SELECT toInt64(sum(pv)), toInt64(sum(uv)), toInt64(count(DISTINCT ip)), toInt64(sum(if(is_new=1, uv, 0)))
 		 FROM visit_stats WHERE account_no = $1 AND toYYYYMMDD(start_time) = $2`+todayFilter,
-		todayArgs...).Scan(&d.TodayPV, &d.TodayUV, &d.TodayNewUV)
+		todayArgs...).Scan(&d.TodayPV, &d.TodayUV, &d.TodayIPCount, &d.TodayNewUV)
 	if err != nil {
 		return nil, fmt.Errorf("dashboard today stats: %w", err)
 	}

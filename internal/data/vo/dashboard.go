@@ -7,6 +7,7 @@ type DashboardVO struct {
 	TotalIPCount int64              `json:"totalIpCount"`
 	TodayPV      int64              `json:"todayPv"`
 	TodayUV      int64              `json:"todayUv"`
+	TodayIPCount int64              `json:"todayIpCount"`
 	TodayNewUV   int64              `json:"todayNewUv"`
 	TopLinks     []TopLinkVO        `json:"topLinks"`
 	DailyTrend   []DashboardTrendVO `json:"dailyTrend"`
