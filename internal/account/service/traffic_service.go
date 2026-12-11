@@ -42,10 +42,12 @@ type TrafficService struct {
 	rmq            *mq.RabbitMQ
 	shopServiceURL string   // e.g. "http://localhost:8005"
 	accountDB      *gorm.DB // aqicloud_account DB for auth upgrade
+	httpClient     *http.Client
 }
 
 func NewTrafficService(dbs []*gorm.DB, rdb *redis.Client, rmq *mq.RabbitMQ, shopServiceURL string, accountDB *gorm.DB) *TrafficService {
-	return &TrafficService{dbs: dbs, rdb: rdb, rmq: rmq, shopServiceURL: shopServiceURL, accountDB: accountDB}
+	return &TrafficService{dbs: dbs, rdb: rdb, rmq: rmq, shopServiceURL: shopServiceURL, accountDB: accountDB,
+		httpClient: &http.Client{Timeout: 10 * time.Second}}
 }
 
 // Reduce handles the traffic deduction RPC call from the link service.
@@ -481,7 +483,7 @@ func (s *TrafficService) fetchProduct(productID int64) (*productInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

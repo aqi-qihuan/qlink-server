@@ -29,10 +29,12 @@ type ShortLinkService struct {
 	rdb         *redis.Client
 	accountAddr string // e.g. "http://localhost:8001"
 	rpcToken    string // inter-service auth token
+	httpClient  *http.Client
 }
 
 func NewShortLinkService(dbs []*gorm.DB, rdb *redis.Client, accountAddr, rpcToken string) *ShortLinkService {
-	return &ShortLinkService{dbs: dbs, rdb: rdb, accountAddr: accountAddr, rpcToken: rpcToken}
+	return &ShortLinkService{dbs: dbs, rdb: rdb, accountAddr: accountAddr, rpcToken: rpcToken,
+		httpClient: &http.Client{Timeout: 10 * time.Second}}
 }
 
 // maxAddCollisionRetries bounds collision retries. The old implementation
@@ -382,7 +384,7 @@ func (s *ShortLinkService) reduceTraffic(accountNo int64, bizId string) bool {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("rpc-token", s.rpcToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		log.Printf("[RPC] traffic reduce call error: %v", err)
 		return false

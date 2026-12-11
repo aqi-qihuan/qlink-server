@@ -12,7 +12,7 @@ import (
 
 // NewGormDB creates a new GORM database connection.
 func NewGormDB(host string, port int, user, password, dbname string) (*gorm.DB, error) {
-	dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&parseTime=True&loc=Local",
+	dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&parseTime=True&loc=Local&timeout=5s&readTimeout=30s&writeTimeout=30s",
 		user, password, host, port, dbname)
 
 	// Use Warn level in production to avoid leaking SQL (including sensitive
@@ -35,6 +35,7 @@ func NewGormDB(host string, port int, user, password, dbname string) (*gorm.DB, 
 	}
 	sqlDB.SetMaxIdleConns(10)
 	sqlDB.SetMaxOpenConns(100)
+	sqlDB.SetConnMaxIdleTime(10 * time.Minute)
 	sqlDB.SetConnMaxLifetime(time.Hour)
 	return db, nil
 }

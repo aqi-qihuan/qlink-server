@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/github"
@@ -120,8 +121,9 @@ func (c *OAuthConfig) OAuth2Config(p *OAuthProvider) *oauth2.Config {
 }
 
 // HTTPClient returns an HTTP client (for self-signed certs in dev, customize here).
+// A bounded timeout prevents OAuth callbacks from hanging on a dead provider.
 func HTTPClient() *http.Client {
-	return &http.Client{}
+	return &http.Client{Timeout: 10 * time.Second}
 }
 
 func envDefault(key, defaultVal string) string {

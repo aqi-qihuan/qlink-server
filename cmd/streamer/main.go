@@ -70,7 +70,7 @@ func main() {
 		},
 		Protocol:        clickhouse.HTTP,
 		DialTimeout:     5 * time.Second,
-		MaxOpenConns:    10,
+		MaxOpenConns:    20,
 		MaxIdleConns:    5,
 		ConnMaxLifetime: time.Hour,
 	})
