@@ -78,7 +78,7 @@ services:
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PWD:-}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
 
-  # RustFS（S3 兼容，替代 MinIO）：应用侧仍走 minio-go S3 协议，仅 endpoint 指向 rustfs:9000
+  # RustFS（S3 兼容对象存储）：头像上传走原生 S3 SigV4，无 MinIO SDK 依赖
   rustfs:
     image: rustfs/rustfs:1.0.4
     container_name: qlink-rustfs
@@ -86,8 +86,8 @@ services:
       - "9010:9000"
       - "9001:9001"
     environment:
-      RUSTFS_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
-      RUSTFS_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-minioadmin}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-minioadmin}
       RUSTFS_ADDRESS: ":9000"
       RUSTFS_CONSOLE_ADDRESS: ":9001"
       RUSTFS_CONSOLE_ENABLE: "true"
@@ -135,12 +135,12 @@ services:
       REDIS_HOST: "redis"
       REDIS_PORT: "6379"
       RABBITMQ_URL: "amqp://${RABBITMQ_DEFAULT_USER:-guest}:${RABBITMQ_DEFAULT_PASS:-guest}@rabbitmq:5672/"
-      STORAGE_TYPE: "minio"
-      MINIO_ENDPOINT: "rustfs:9000"  # RustFS（S3 兼容，minio-go 直连）
-      MINIO_BUCKET: "${MINIO_BUCKET:-aqicloud-link}"
-      MINIO_ACCESS_KEY: "${MINIO_ACCESS_KEY:-minioadmin}"
-      MINIO_SECRET_KEY: "${MINIO_SECRET_KEY:-minioadmin}"
-      MINIO_PUBLIC_URL: "${MINIO_PUBLIC_URL:-http://localhost:9010/aqicloud}"
+      STORAGE_TYPE: "rustfs"
+      RUSTFS_ENDPOINT: "rustfs:9000"  # 容器内 S3 API 地址
+      RUSTFS_BUCKET: "${RUSTFS_BUCKET:-aqicloud-link}"
+      RUSTFS_ACCESS_KEY: "${RUSTFS_ACCESS_KEY:-minioadmin}"
+      RUSTFS_SECRET_KEY: "${RUSTFS_SECRET_KEY:-minioadmin}"
+      RUSTFS_PUBLIC_URL: "${RUSTFS_PUBLIC_URL:-http://localhost:9010/aqicloud-link}"
       SMS_PROVIDER: "log"
       SHOP_SERVICE: "http://shop:8005"
     depends_on:

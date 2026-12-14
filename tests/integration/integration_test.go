@@ -104,7 +104,7 @@ func md5Hash(s string) string {
 // cleanly instead of failing hard, so `go test ./...` stays green in CI/envs
 // without the full stack. Bring the stack up with:
 //
-//	docker-compose up -d        # starts mysql/redis/rabbitmq/kafka/clickhouse/minio + 6 services
+//	docker-compose up -d        # starts mysql/redis/rabbitmq/kafka/clickhouse/rustfs + 6 services
 //	go test ./tests/integration/... -v -count=1 -timeout=10m
 //
 // (Set ALI_* / WECHAT_* / AI_* env vars for the payment/AI flows to be exercised.)

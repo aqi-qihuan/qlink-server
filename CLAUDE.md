@@ -52,7 +52,7 @@ internal/
     response/              # JsonData{Code, Data, Msg} response format
     scheduler/             # Task scheduler (replaces XXL-JOB)
     sms/                   # SMS provider abstraction
-    storage/               # File storage (local + MinIO/S3)
+    storage/               # File storage (local + RustFS/S3)
     util/                  # JWT, MurmurHash3, Base62, MD5, snowflake ID, captcha
   link/
     component/             # Short link code generation (MurmurHash3 + Base62)
@@ -256,11 +256,11 @@ Flow: login endpoint generates CSRF state -> redirect to provider -> callback va
 | ACCOUNT_SERVICE | http://localhost:8001 | link |
 | RPC_TOKEN | rpc-token-default | link |
 | STORAGE_TYPE | local | account |
-| MINIO_ENDPOINT | minio:9000 | account |
-| MINIO_BUCKET | aqicloud | account |
-| MINIO_ACCESS_KEY | minioadmin | account |
-| MINIO_SECRET_KEY | minioadmin | account |
-| MINIO_PUBLIC_URL | http://localhost:9000/aqicloud | account |
+| RUSTFS_ENDPOINT | rustfs:9000 | account |
+| RUSTFS_BUCKET | aqicloud-link | account |
+| RUSTFS_ACCESS_KEY | minioadmin | account |
+| RUSTFS_SECRET_KEY | minioadmin | account |
+| RUSTFS_PUBLIC_URL | http://localhost:9010/aqicloud-link | account |
 | SMS_PROVIDER | log | account |
 | ALERT_TYPE | log | link |
 | ALERT_WEBHOOK_URL | (empty) | link |

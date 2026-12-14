@@ -1,18 +1,15 @@
 package storage
 
 import (
-	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
-
-	"github.com/minio/minio-go/v7"
-	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
 // Storage defines the interface for file storage backends.
@@ -65,73 +62,147 @@ func (s *LocalStorage) GetURL(objectKey string) string {
 	return strings.TrimRight(s.baseURL, "/") + "/" + strings.TrimLeft(objectKey, "/")
 }
 
-// MinIOStorage stores files in MinIO using the official minio-go SDK.
-type MinIOStorage struct {
-	client    *minio.Client
-	bucket    string
-	publicURL string // e.g. "http://localhost:9000/aqicloud"
+// RustFSStorage stores files in a RustFS (S3-compatible) server using AWS
+// Signature V4 over plain HTTP. It has no third-party SDK dependency; the
+// signing logic lives in s3sign.go.
+type RustFSStorage struct {
+	endpoint  string // e.g. "http://rustfs:9000" (S3 API endpoint)
+	bucket    string // e.g. "aqicloud-link"
+	publicURL string // e.g. "http://localhost:9010/aqicloud-link"
+	accessKey string
+	secretKey string
+	client    *http.Client
+	once      sync.Once
+	bucketErr error
 }
 
-func NewMinIOStorage(endpoint, bucket, accessKey, secretKey string, useSSL bool, publicURL string) *MinIOStorage {
-	client, err := minio.New(endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(accessKey, secretKey, ""),
-		Secure: useSSL,
+func NewRustFSStorage(endpoint, bucket, accessKey, secretKey, publicURL string, useSSL bool) *RustFSStorage {
+	if !strings.Contains(endpoint, "://") {
+		scheme := "http"
+		if useSSL {
+			scheme = "https"
+		}
+		endpoint = scheme + "://" + endpoint
+	}
+	s := &RustFSStorage{
+		endpoint:  strings.TrimRight(endpoint, "/"),
+		bucket:    bucket,
+		publicURL: publicURL,
+		accessKey: accessKey,
+		secretKey: secretKey,
+		client:    httpClient(),
+	}
+	s.initBucket()
+	return s
+}
+
+// initBucket creates the bucket once at startup if it does not exist yet.
+// Failure is recorded and retried on the first Upload/Delete call, so a
+// temporarily unavailable RustFS does not prevent the service from starting.
+func (s *RustFSStorage) initBucket() {
+	s.once.Do(func() {
+		s.bucketErr = s.ensureBucket()
+		if s.bucketErr != nil {
+			log.Printf("RustFS bucket init failed (%s): %v (will retry on first upload)", s.bucket, s.bucketErr)
+		} else {
+			log.Printf("RustFS bucket ready: %s at %s", s.bucket, s.endpoint)
+		}
 	})
-	if err != nil {
-		log.Printf("MinIO client init failed: %v", err)
-		return &MinIOStorage{bucket: bucket, publicURL: publicURL}
-	}
-	return &MinIOStorage{client: client, bucket: bucket, publicURL: publicURL}
 }
 
-func (s *MinIOStorage) Upload(objectKey string, reader io.Reader, contentType string) (string, error) {
-	if s.client == nil {
-		return "", fmt.Errorf("minio client not initialized")
+// ensureBucket does a HEAD bucket request and creates the bucket with PUT
+// when RustFS reports 404 (bucket not found).
+func (s *RustFSStorage) ensureBucket() error {
+	req, err := newS3Request(http.MethodHead, s.endpoint, nil, s.bucket, "", s.accessKey, s.secretKey, "")
+	if err != nil {
+		return fmt.Errorf("build bucket check request: %w", err)
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("check bucket: %w", err)
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusForbidden:
+		// Bucket exists (403 means it exists but is not accessible to us;
+		// CreateBucket would fail too, so surface the error on upload).
+		if resp.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("check bucket: HTTP 403 (check RustFS credentials)")
+		}
+		return nil
+	case http.StatusNotFound:
+		// Create bucket
+		createReq, err := newS3Request(http.MethodPut, s.endpoint, nil, s.bucket, "", s.accessKey, s.secretKey, "")
+		if err != nil {
+			return fmt.Errorf("build create bucket request: %w", err)
+		}
+		createResp, err := s.client.Do(createReq)
+		if err != nil {
+			return fmt.Errorf("create bucket: %w", err)
+		}
+		defer createResp.Body.Close()
+		io.Copy(io.Discard, createResp.Body)
+		if createResp.StatusCode != http.StatusOK {
+			return fmt.Errorf("create bucket: HTTP %d", createResp.StatusCode)
+		}
+		return nil
+	default:
+		return fmt.Errorf("check bucket: HTTP %d", resp.StatusCode)
+	}
+}
+
+func (s *RustFSStorage) Upload(objectKey string, reader io.Reader, contentType string) (string, error) {
+	// Retry bucket init if the startup attempt failed (e.g. RustFS started late).
+	if s.bucketErr != nil {
+		s.once = sync.Once{}
+		s.initBucket()
+		if s.bucketErr != nil {
+			return "", fmt.Errorf("rustfs bucket unavailable: %w", s.bucketErr)
+		}
 	}
 
-	// Read data to determine size
 	data, err := io.ReadAll(reader)
 	if err != nil {
 		return "", fmt.Errorf("read data failed: %w", err)
 	}
 
-	opts := minio.PutObjectOptions{
-		ContentType: contentType,
+	req, err := newS3Request(http.MethodPut, s.endpoint, data, s.bucket, objectKey, s.accessKey, s.secretKey, contentType)
+	if err != nil {
+		return "", fmt.Errorf("build upload request: %w", err)
 	}
-
-	_, err = s.client.PutObject(
-		context.Background(),
-		s.bucket,
-		objectKey,
-		bytes.NewReader(data),
-		int64(len(data)),
-		opts,
-	)
+	resp, err := s.client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("upload failed: %w", err)
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("upload failed: HTTP %d", resp.StatusCode)
 	}
 
 	return s.GetURL(objectKey), nil
 }
 
-func (s *MinIOStorage) Delete(objectKey string) error {
-	if s.client == nil {
-		return fmt.Errorf("minio client not initialized")
+func (s *RustFSStorage) Delete(objectKey string) error {
+	req, err := newS3Request(http.MethodDelete, s.endpoint, nil, s.bucket, objectKey, s.accessKey, s.secretKey, "")
+	if err != nil {
+		return fmt.Errorf("build delete request: %w", err)
 	}
-
-	err := s.client.RemoveObject(
-		context.Background(),
-		s.bucket,
-		objectKey,
-		minio.RemoveObjectOptions{},
-	)
+	resp, err := s.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("delete failed: %w", err)
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("delete failed: HTTP %d", resp.StatusCode)
 	}
 	return nil
 }
 
-func (s *MinIOStorage) GetURL(objectKey string) string {
+func (s *RustFSStorage) GetURL(objectKey string) string {
 	return strings.TrimRight(s.publicURL, "/") + "/" + strings.TrimLeft(objectKey, "/")
 }
 

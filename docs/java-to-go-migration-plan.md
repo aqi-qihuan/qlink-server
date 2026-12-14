@@ -12,10 +12,10 @@
 |---|---|---|---|
 | **Kafka 访问日志** | KafkaTemplate 生产 → Flink 4 层消费 → ClickHouse | **已有 Producer**（`internal/common/mq/kafka.go`），302 跳转时已发 `ods_link_visit_topic` | 缺 Consumer 端（替代 Flink 管道） |
 | **微信支付** | WeChat Pay SDK，V3 API | **已完整实现**（`internal/shop/component/pay_strategy.go`），V2 XML + MD5 签名，含下单/查询/关闭/退款 | 仅缺配置和联调 |
-| **MinIO 文件存储** | MinIO SDK + Aliyun OSS 双存储 | **已完整实现**（`internal/common/storage/`），自研 S3 V4 签名，LocalStorage + MinIOStorage 双后端 | 仅缺配置 |
+| **对象存储（头像上传）** | MinIO SDK + Aliyun OSS 双存储 | **已完整实现**（`internal/common/storage/`），自研 S3 V4 签名，LocalStorage + RustFSStorage 双后端（RustFS 已替代 MinIO，无第三方 SDK） | 仅缺配置 |
 | **SkyWalking APM** | skywalking-java agent 注入 | **零实现**，无任何 tracing/metrics 代码 | 全新开发 |
 
-结论：**微信支付和 MinIO 已就绪**，只需配置凭证即可上线。真正需要开发的是 Kafka Consumer 和 APM。
+结论：**微信支付和 RustFS 对象存储已就绪**，只需配置凭证即可上线。真正需要开发的是 Kafka Consumer 和 APM。
 
 ---
 
@@ -170,17 +170,17 @@ POST /api/callback/order/v1/wechat
 
 ---
 
-### 三、MinIO 文件存储（已实现，仅需配置）
+### 三、RustFS 对象存储（已实现，仅需配置）
 
 #### 3.1 当前状态
 
-Go 版已自研实现完整的 S3 V4 签名 MinIO 客户端（零外部 SDK 依赖）：
+Go 版已自研实现完整的 S3 V4 签名 RustFS 客户端（零外部 SDK 依赖，已替代原 MinIO）：
 
 ```
 internal/common/storage/storage.go
   ├── Storage 接口 (Upload / Delete / GetURL)
   ├── LocalStorage ✅ (本地文件, 用于开发)
-  └── MinIOStorage ✅ (S3 V4 签名, PUT/DELETE/GET)
+  └── RustFSStorage ✅ (S3 V4 签名, PUT/DELETE/GET, 启动时自动初始化 bucket)
 
 internal/common/storage/s3sign.go
   └── AWS4-HMAC-SHA256 完整实现 (canonical request, string-to-sign, signing key)
@@ -189,7 +189,7 @@ internal/common/storage/s3sign.go
 Account 服务的头像上传已对接 Storage 接口：
 ```
 cmd/account/main.go
-  → STORAGE_TYPE=minio 时自动创建 MinIOStorage
+  → STORAGE_TYPE=rustfs 时自动创建 RustFSStorage
   → 注入 AccountController
 
 internal/account/controller/account.go
@@ -201,16 +201,16 @@ internal/account/controller/account.go
 
 | 任务 | 说明 |
 |---|---|
-| 部署 MinIO | Docker 一键启动：`docker run -p 9000:9000 minio/minio server /data` |
-| 配置环境变量 | `STORAGE_TYPE=minio`, `MINIO_ENDPOINT`, `MINIO_BUCKET`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_PUBLIC_URL` |
-| 创建 Bucket | MinIO Console 或 mc 命令创建 `aqicloud-link` bucket |
+| 部署 RustFS | `docker compose up -d rustfs`（S3 API 9000 / Console 9001） |
+| 配置环境变量 | `STORAGE_TYPE=rustfs`, `RUSTFS_ENDPOINT`, `RUSTFS_BUCKET`, `RUSTFS_ACCESS_KEY`, `RUSTFS_SECRET_KEY`, `RUSTFS_PUBLIC_URL` |
+| 创建 Bucket | 应用启动时自动 HEAD 检查并创建 `aqicloud-link`（无需手动） |
 | 验证上传 | 调 `/api/account/v1/upload` 测试头像上传→获取 URL |
 
 #### 3.3 预估工作量
 
 | 任务 | 预估时间 |
 |---|---|
-| MinIO 部署 + 配置 | 0.5 天 |
+| RustFS 部署 + 配置 | 0.5 天 |
 | 联调验证 | 0.5 天 |
 | **合计** | **1 天** |
 
@@ -353,14 +353,14 @@ go.opentelemetry.io/contrib/instrumentation/github.com/redis/go-redis/otelredis
 
 | 优先级 | 功能 | 实际工作 | 预估 | 依赖 |
 |---|---|---|---|---|
-| **P0** | MinIO 文件存储 | 部署 + 配置 | **1 天** | 无 |
+| **P0** | RustFS 对象存储 | 部署 + 配置 | **1 天** | 无 |
 | **P0** | 微信支付 | 商户号 + 配置 + 联调 | **2-4 天** | 商户号审批 |
 | **P1** | Kafka Consumer | 全新开发 | **4 天** | Kafka 集群 |
 | **P2** | SkyWalking APM | 全新开发 | **3.5 天** | OAP 部署 |
 
 **总工作量：10.5-12.5 天**
 
-推荐顺序：MinIO（立即可用）→ 微信支付（等审批期间并行开发）→ Kafka Consumer → APM
+推荐顺序：RustFS（立即可用）→ 微信支付（等审批期间并行开发）→ Kafka Consumer → APM
 
 ---
 
@@ -369,6 +369,6 @@ go.opentelemetry.io/contrib/instrumentation/github.com/redis/go-redis/otelredis
 | 中间件 | 本地 Docker | 远程服务器 | 说明 |
 |---|---|---|---|
 | Kafka | ❌ 未部署 | 192.168.192.21:9092 | Consumer 开发需要本地或远程 Kafka |
-| MinIO | ❌ 未部署 | 192.168.192.21:9000 | 需要 `docker run` 启动本地实例 |
+| RustFS | ❌ 未部署 | 192.168.192.21:9000 | 需要 `docker compose up -d rustfs` 启动本地实例 |
 | SkyWalking OAP | ❌ 未部署 | — | 需要 docker-compose 新增 |
 | 微信支付 Sandbox | — | — | 需要商户号才能测试 |

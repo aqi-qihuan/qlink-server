@@ -12,19 +12,29 @@ import (
 )
 
 // newS3Request creates an HTTP request with AWS S3 Signature V4.
-// Minimal implementation for MinIO compatibility.
+// Minimal S3 implementation used for RustFS (bucket-level operations use an
+// empty objectKey, e.g. HEAD/PUT /<bucket>).
 func newS3Request(method, rawURL string, body []byte, bucket, objectKey, accessKey, secretKey, contentType string) (*http.Request, error) {
-	// Build URL with properly encoded object key path
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse url: %w", err)
 	}
-	// Encode each path segment individually, preserving '/'
-	segments := strings.Split(objectKey, "/")
-	for i, seg := range segments {
-		segments[i] = url.PathEscape(seg)
+	// Encode each object-key segment individually, preserving '/'
+	objectPath := ""
+	if objectKey != "" {
+		segments := strings.Split(strings.Trim(objectKey, "/"), "/")
+		for i, seg := range segments {
+			segments[i] = url.PathEscape(seg)
+		}
+		objectPath = "/" + strings.Join(segments, "/")
 	}
-	u.Path = "/" + bucket + "/" + strings.Join(segments, "/")
+	rawPath := "/" + bucket + objectPath
+	decodedPath, err := url.PathUnescape(rawPath)
+	if err != nil {
+		return nil, fmt.Errorf("unescape path: %w", err)
+	}
+	u.Path = decodedPath
+	u.RawPath = rawPath
 
 	var bodyReader io.Reader
 	if body != nil {
@@ -65,8 +75,8 @@ func newS3Request(method, rawURL string, body []byte, bucket, objectKey, accessK
 		signedHeaders = "host;x-amz-content-sha256;x-amz-date"
 	}
 
-	// Canonical URI — use the URL-encoded path
-	canonicalURI := u.Path
+	// Canonical URI — S3 signature requires the URL-encoded path
+	canonicalURI := u.EscapedPath()
 
 	canonicalRequest := fmt.Sprintf("%s\n%s\n\n%s\n%s\n%s",
 		method, canonicalURI,
@@ -107,5 +117,14 @@ func hmacSHA256(key []byte, data string) []byte {
 }
 
 func httpClient() *http.Client {
-	return &http.Client{Timeout: 30 * time.Second}
+	return &http.Client{
+		Timeout: 30 * time.Second,
+		// S3 APIs never legitimately redirect. Following a 3xx would let a
+		// compromised or misconfigured storage host steer authenticated
+		// requests to arbitrary internal addresses (SSRF). Return the 3xx
+		// as-is so callers surface it via their status-code checks.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }

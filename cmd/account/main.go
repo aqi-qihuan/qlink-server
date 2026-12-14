@@ -52,7 +52,7 @@ func main() {
 	redisPwd := getEnv("REDIS_PWD", "")
 	rabbitURL := getEnv("RABBITMQ_URL", "")
 	shopServiceURL := getEnv("SHOP_SERVICE", "http://localhost:8005")
-	storageType := getEnv("STORAGE_TYPE", "local") // "local" or "minio"
+	storageType := getEnv("STORAGE_TYPE", "local") // "local" or "rustfs"
 
 	// Account DB
 	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/aqicloud_account?charset=utf8mb4&parseTime=True&loc=Local",
@@ -134,15 +134,15 @@ func main() {
 	// File storage
 	var store storage.Storage
 	switch storageType {
-	case "minio":
-		minioEndpoint := getEnv("MINIO_ENDPOINT", "localhost:9000")
-		minioBucket := getEnv("MINIO_BUCKET", "aqicloud-link")
-		minioAccessKey := getEnv("MINIO_ACCESS_KEY", "")
-		minioSecretKey := getEnv("MINIO_SECRET_KEY", "")
-		minioPublicURL := getEnv("MINIO_PUBLIC_URL", "http://localhost:9000/aqicloud-link")
-		useSSL := getEnv("MINIO_USE_SSL", "false") == "true"
-		store = storage.NewMinIOStorage(minioEndpoint, minioBucket, minioAccessKey, minioSecretKey, useSSL, minioPublicURL)
-		log.Printf("Using MinIO storage: %s/%s", minioEndpoint, minioBucket)
+	case "rustfs":
+		rustfsEndpoint := getEnv("RUSTFS_ENDPOINT", "localhost:9000")
+		rustfsBucket := getEnv("RUSTFS_BUCKET", "aqicloud-link")
+		rustfsAccessKey := getEnv("RUSTFS_ACCESS_KEY", "")
+		rustfsSecretKey := getEnv("RUSTFS_SECRET_KEY", "")
+		rustfsPublicURL := getEnv("RUSTFS_PUBLIC_URL", "http://localhost:9010/aqicloud-link")
+		useSSL := getEnv("RUSTFS_USE_SSL", "false") == "true"
+		store = storage.NewRustFSStorage(rustfsEndpoint, rustfsBucket, rustfsAccessKey, rustfsSecretKey, rustfsPublicURL, useSSL)
+		log.Printf("Using RustFS storage: %s/%s", rustfsEndpoint, rustfsBucket)
 	default:
 		localPath := getEnv("UPLOAD_PATH", "/data/uploads")
 		localURL := getEnv("UPLOAD_URL", fmt.Sprintf("http://localhost:%s/uploads", port))

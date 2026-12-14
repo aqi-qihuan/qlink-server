@@ -43,7 +43,7 @@ bash deployments/dev/resources/go-stack.sh build
 | `RABBITMQ_URL` | 现有 `shortlink-rabbitmq`，vhost `dev` |
 | `KAFKA_BROKERS` | 现有 `shortlink-kafka`，宿主 `127.0.0.1:9092` |
 | `CLICKHOUSE_ADDR/DB` | `127.0.0.1:8123` / `visit_stats`（Go 版新库） |
-| `MINIO_ENDPOINT/BUCKET` | `127.0.0.1:9010` / `aqicloud-link` |
+| `RUSTFS_ENDPOINT/BUCKET` | `127.0.0.1:9010` / `aqicloud-link` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://127.0.0.1:12800/v1/traces` |
 | `STREAMER_METRICS_PORT` | 默认 `8007` |
 

@@ -250,7 +250,7 @@ else
   fi
 
   info "启动中间件..."
-  $COMPOSE up -d mysql redis rabbitmq kafka clickhouse minio 2>/dev/null || \
+  $COMPOSE up -d mysql redis rabbitmq kafka clickhouse rustfs 2>/dev/null || \
   $COMPOSE up -d 2>/dev/null
 
   # 等待 MySQL
