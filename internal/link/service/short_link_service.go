@@ -286,16 +286,27 @@ func (s *ShortLinkService) HandleUpdateShortLink(eventMessage *model.EventMessag
 	messageType := eventMessage.EventMessageType
 
 	if messageType == string(enums.SHORT_LINK_UPDATE_LINK) {
+		if updateReq.Code == "" {
+			log.Printf("[MQ] update short_link skipped: empty code (mappingId=%d)", updateReq.ID)
+			return true
+		}
 		dbPrefix, tableSuffix := sharding.RouteShortLink(updateReq.Code)
 		dbIdx := sharding.GetDBIndexByPrefix(dbPrefix)
 		tableName := sharding.GetTableName("short_link", tableSuffix)
 
-		updates := map[string]any{
-			"title":  updateReq.Title,
-			"domain": updateReq.Domain,
+		updates := map[string]any{}
+		if updateReq.Title != "" {
+			updates["title"] = updateReq.Title
 		}
-
-		// Hash new password if provided (empty string = remove password)
+		if updateReq.Domain != "" {
+			updates["domain"] = updateReq.Domain
+		}
+		if updateReq.OriginalUrl != "" {
+			updates["original_url"] = updateReq.OriginalUrl
+		}
+		if updateReq.Expired != "" {
+			updates["expired"] = parseExpired(updateReq.Expired)
+		}
 		if updateReq.Password != "" {
 			hash, err := bcrypt.GenerateFromPassword([]byte(updateReq.Password), bcrypt.DefaultCost)
 			if err != nil {
@@ -303,6 +314,9 @@ func (s *ShortLinkService) HandleUpdateShortLink(eventMessage *model.EventMessag
 			} else {
 				updates["password"] = string(hash)
 			}
+		}
+		if len(updates) == 0 {
+			return true
 		}
 
 		result := s.dbs[dbIdx].Table(tableName).
@@ -324,12 +338,26 @@ func (s *ShortLinkService) HandleUpdateShortLink(eventMessage *model.EventMessag
 		dbIdx, tableIdx := sharding.RouteGroupCodeMapping(accountNo, updateReq.GroupID)
 		tableName := sharding.GetTableName("group_code_mapping", fmt.Sprintf("%d", tableIdx))
 
+		updates := map[string]any{}
+		if updateReq.Title != "" {
+			updates["title"] = updateReq.Title
+		}
+		if updateReq.Domain != "" {
+			updates["domain"] = updateReq.Domain
+		}
+		if updateReq.OriginalUrl != "" {
+			updates["original_url"] = updateReq.OriginalUrl
+		}
+		if updateReq.Expired != "" {
+			updates["expired"] = parseExpired(updateReq.Expired)
+		}
+		if len(updates) == 0 {
+			return true
+		}
+
 		result := s.dbs[dbIdx].Table(tableName).
 			Where("id = ? AND account_no = ? AND group_id = ? AND del = 0", updateReq.ID, accountNo, updateReq.GroupID).
-			Updates(map[string]any{
-				"title":  updateReq.Title,
-				"domain": updateReq.Domain,
-			})
+			Updates(updates)
 		if result.Error != nil {
 			log.Printf("[MQ] update group_code_mapping error: %v", result.Error)
 			return false
@@ -357,7 +385,7 @@ func (s *ShortLinkService) acquireCodeLock(code string, accountNo int64) (bool, 
 			return 0;
 		end
 	`)
-	result, err := script.Run(context.Background(), s.rdb, []string{code},
+	result, err := script.Run(context.Background(), s.rdb, []string{constant.FormatCodeLockKey(code)},
 		fmt.Sprintf("%d", accountNo), 100).Int()
 	if err != nil {
 		return false, fmt.Errorf("acquire code lock: %w", err)
@@ -471,4 +499,148 @@ func (s *ShortLinkService) GetLinkSummary(accountNo int64) (*linkvo.LinkSummaryV
 	}
 
 	return result, nil
+}
+
+// CleanupExpiredLinks marks expired short links as deleted and purges rows
+// that have been soft-deleted for more than 30 days. Runs hourly via the
+// scheduler. Cache entries for expired links are invalidated so the next
+// request observes the expired state immediately.
+func (s *ShortLinkService) CleanupExpiredLinks() {
+	now := time.Now()
+	ctx := context.Background()
+	marked, purged := 0, 0
+	cutoff := now.AddDate(0, 0, -30)
+
+	for dbIdx, db := range s.dbs {
+		for _, suffix := range sharding.TableSuffixList {
+			table := sharding.GetTableName("short_link", suffix)
+			var codes []string
+			if err := db.Table(table).
+				Where("expired IS NOT NULL AND expired < ? AND del = 0", now).
+				Limit(1000).Pluck("code", &codes).Error; err != nil {
+				log.Printf("[Cleanup] scan expired %d.%s failed: %v", dbIdx, table, err)
+				continue
+			}
+			if len(codes) > 0 {
+				res := db.Table(table).Where("code IN ? AND del = 0", codes).Update("del", 1)
+				if res.Error != nil {
+					log.Printf("[Cleanup] mark expired %d.%s failed: %v", dbIdx, table, res.Error)
+				} else {
+					marked += int(res.RowsAffected)
+					if s.rdb != nil {
+						for _, code := range codes {
+							s.rdb.Del(ctx, constant.FormatShortLinkCacheKey(code))
+						}
+					}
+				}
+			}
+			res := db.Exec("DELETE FROM "+table+" WHERE del = 1 AND gmt_modified < ? LIMIT 2000", cutoff)
+			if res.Error != nil {
+				log.Printf("[Cleanup] purge deleted %d.%s failed: %v", dbIdx, table, res.Error)
+			} else {
+				purged += int(res.RowsAffected)
+			}
+		}
+	}
+
+	// group_code_mapping lives in DB shards 0/1 only (account_no%2).
+	for dbIdx := 0; dbIdx < 2 && dbIdx < len(s.dbs); dbIdx++ {
+		db := s.dbs[dbIdx]
+		for _, suffix := range []string{"0", "1"} {
+			table := sharding.GetTableName("group_code_mapping", suffix)
+			res := db.Table(table).Where("expired IS NOT NULL AND expired < ? AND del = 0", now).Update("del", 1)
+			if res.Error != nil {
+				log.Printf("[Cleanup] mark expired mapping %d.%s failed: %v", dbIdx, table, res.Error)
+			} else {
+				marked += int(res.RowsAffected)
+			}
+			res = db.Exec("DELETE FROM "+table+" WHERE del = 1 AND gmt_modified < ? LIMIT 2000", cutoff)
+			if res.Error != nil {
+				log.Printf("[Cleanup] purge deleted mapping %d.%s failed: %v", dbIdx, table, res.Error)
+			} else {
+				purged += int(res.RowsAffected)
+			}
+		}
+	}
+	log.Printf("[Cleanup] expired links marked=%d purged=%d", marked, purged)
+}
+
+// ReconcileLinkTables repairs drift between short_link (redirect source of
+// truth for del/state) and group_code_mapping (list source of truth for
+// title). It scans a bounded number of rows per run to stay cheap.
+func (s *ShortLinkService) ReconcileLinkTables() {
+	checked, fixed := 0, 0
+	const pageSize = 1000
+	const maxRows = 20000
+
+	for dbIdx, db := range s.dbs {
+		for _, suffix := range sharding.TableSuffixList {
+			table := sharding.GetTableName("short_link", suffix)
+			var lastID int64
+			for checked < maxRows {
+				var rows []struct {
+					ID        int64  `gorm:"column:id"`
+					Code      string `gorm:"column:code"`
+					AccountNo int64  `gorm:"column:account_no"`
+					GroupID   int64  `gorm:"column:group_id"`
+					Title     string `gorm:"column:title"`
+					State     string `gorm:"column:state"`
+					Del       int    `gorm:"column:del"`
+				}
+				if err := db.Table(table).
+					Select("id, code, account_no, group_id, title, state, del").
+					Where("id > ?", lastID).Order("id ASC").Limit(pageSize).Find(&rows).Error; err != nil {
+					log.Printf("[Reconcile] scan %d.%s failed: %v", dbIdx, table, err)
+					break
+				}
+				if len(rows) == 0 {
+					break
+				}
+				for _, r := range rows {
+					lastID = r.ID
+					checked++
+					mDbIdx, mTableIdx := sharding.RouteGroupCodeMapping(r.AccountNo, r.GroupID)
+					mTable := sharding.GetTableName("group_code_mapping", fmt.Sprintf("%d", mTableIdx))
+					var m struct {
+						ID    int64  `gorm:"column:id"`
+						Title string `gorm:"column:title"`
+						State string `gorm:"column:state"`
+						Del   int    `gorm:"column:del"`
+					}
+					if err := s.dbs[mDbIdx].Table(mTable).
+						Select("id, title, state, del").
+						Where("code = ? AND account_no = ? AND group_id = ?", r.Code, r.AccountNo, r.GroupID).
+						First(&m).Error; err != nil {
+						continue
+					}
+					if m.Del != r.Del {
+						if r.Del == 1 {
+							s.dbs[mDbIdx].Table(mTable).Where("id = ?", m.ID).Update("del", 1)
+						} else {
+							db.Table(table).Where("id = ?", r.ID).Update("del", 1)
+							if s.rdb != nil {
+								s.rdb.Del(context.Background(), constant.FormatShortLinkCacheKey(r.Code))
+							}
+						}
+						fixed++
+					}
+					if m.State != "" && r.State != "" && m.State != r.State {
+						s.dbs[mDbIdx].Table(mTable).Where("id = ?", m.ID).Update("state", r.State)
+						if s.rdb != nil {
+							s.rdb.Del(context.Background(), constant.FormatShortLinkCacheKey(r.Code))
+						}
+						fixed++
+					}
+					if m.Title != "" && m.Title != r.Title {
+						db.Table(table).Where("id = ?", r.ID).Update("title", m.Title)
+						fixed++
+					}
+				}
+				if len(rows) < pageSize {
+					break
+				}
+			}
+		}
+	}
+	log.Printf("[Reconcile] checked=%d fixed=%d", checked, fixed)
 }

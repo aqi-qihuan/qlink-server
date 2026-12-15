@@ -54,6 +54,7 @@ func TestURLSafeChecker_Reachable(t *testing.T) {
 	}))
 	defer srv.Close()
 	checker := NewURLSafeChecker()
+	checker.allowPrivate = true // httptest listens on loopback
 
 	t.Run("200 reachable", func(t *testing.T) {
 		r := checker.Check(srv.URL + "/ok")
@@ -93,6 +94,7 @@ func TestURLSafeChecker_Reachable(t *testing.T) {
 // reflects the actual connection failure (port 1 on loopback refuses fast).
 func TestURLSafeChecker_HTTPSSchemeBlockedPort(t *testing.T) {
 	checker := NewURLSafeChecker()
+	checker.allowPrivate = true
 	r := checker.Check("https://127.0.0.1:1/never")
 	if !r.SSL {
 		t.Error("https scheme must set SSL=true directly")
@@ -114,4 +116,26 @@ func contains(s, sub string) bool {
 		}
 		return false
 	})()
+}
+
+// TestURLSafeChecker_SSRFBlocked verifies loopback/private/link-local targets
+// are rejected before any HTTP request is made.
+func TestURLSafeChecker_SSRFBlocked(t *testing.T) {
+	checker := NewURLSafeChecker()
+	for _, u := range []string{
+		"http://127.0.0.1:8001/health",
+		"http://localhost:8001/health",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://10.0.0.1/internal",
+		"http://192.168.1.1/",
+		"http://[::1]:8080/",
+	} {
+		r := checker.Check(u)
+		if r.Safe {
+			t.Errorf("Check(%q).Safe = true, want false (SSRF target)", u)
+		}
+		if !contains(r.Message, "not allowed") {
+			t.Errorf("Check(%q).Message = %q, want 'not allowed'", u, r.Message)
+		}
+	}
 }

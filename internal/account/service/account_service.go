@@ -20,6 +20,7 @@ import (
 	"github.com/aqi/qlink-server/internal/common/mq"
 	"github.com/aqi/qlink-server/internal/common/util"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -58,9 +59,10 @@ func (s *AccountService) Register(ctx context.Context, req *request.AccountRegis
 	// Generate account number
 	accountNo := int64(util.GenerateSnowflakeID())
 
-	// Generate password salt and hash
+	// Generate password hash (bcrypt). Secret keeps a random value for
+	// backward compatibility with the legacy md5-crypt schema.
 	salt := "$1$" + util.GetStringNumRandom(8)
-	pwdHash, err := md5CryptHash(req.Pwd, salt)
+	pwdHash, err := bcrypt.GenerateFromPassword([]byte(req.Pwd), bcrypt.DefaultCost)
 	if err != nil {
 		return fmt.Errorf("hash password failed: %w", err)
 	}
@@ -69,7 +71,7 @@ func (s *AccountService) Register(ctx context.Context, req *request.AccountRegis
 		AccountNo: accountNo,
 		HeadImg:   req.HeadImg,
 		Phone:     req.Phone,
-		Pwd:       pwdHash,
+		Pwd:       string(pwdHash),
 		Secret:    salt,
 		Mail:      req.Mail,
 		Username:  req.Username,
@@ -97,19 +99,44 @@ func (s *AccountService) Register(ctx context.Context, req *request.AccountRegis
 }
 
 // Login authenticates a user and returns a JWT token.
+// Supports bcrypt (new) and legacy md5-crypt hashes (transparently upgraded
+// to bcrypt on successful login). Failed attempts are counted per phone to
+// slow down brute-force attacks.
 func (s *AccountService) Login(req *request.AccountLoginRequest) (string, error) {
+	failKey := constant.RedisKey("login:fail:" + req.Phone)
+	if s.rdb != nil {
+		if n, err := s.rdb.Get(context.Background(), failKey).Int(); err == nil && n >= 5 {
+			return "", fmt.Errorf("too many failed attempts, please try again later")
+		}
+	}
+
 	var account accountmodel.AccountDO
 	if err := s.db.Where("phone = ?", req.Phone).First(&account).Error; err != nil {
+		s.recordLoginFailure(failKey)
 		return "", fmt.Errorf("account not found")
 	}
 
-	// Re-encrypt password with stored salt and compare
-	pwdHash, err := md5CryptHash(req.Pwd, account.Secret)
-	if err != nil {
-		return "", fmt.Errorf("hash password failed: %w", err)
+	pwdOK := false
+	if strings.HasPrefix(account.Pwd, "$2") {
+		pwdOK = bcrypt.CompareHashAndPassword([]byte(account.Pwd), []byte(req.Pwd)) == nil
+	} else {
+		// Legacy md5-crypt hash: verify then transparently upgrade to bcrypt.
+		pwdHash, err := md5CryptHash(req.Pwd, account.Secret)
+		if err == nil && pwdHash == account.Pwd {
+			pwdOK = true
+			if newHash, err := bcrypt.GenerateFromPassword([]byte(req.Pwd), bcrypt.DefaultCost); err == nil {
+				if err := s.db.Model(&accountmodel.AccountDO{}).Where("id = ?", account.ID).Update("pwd", string(newHash)).Error; err != nil {
+					log.Printf("[Login] upgrade password hash failed for account %d: %v", account.AccountNo, err)
+				}
+			}
+		}
 	}
-	if pwdHash != account.Pwd {
+	if !pwdOK {
+		s.recordLoginFailure(failKey)
 		return "", fmt.Errorf("incorrect password")
+	}
+	if s.rdb != nil {
+		s.rdb.Del(context.Background(), failKey)
 	}
 
 	// Build LoginUser and generate JWT token
@@ -127,6 +154,16 @@ func (s *AccountService) Login(req *request.AccountLoginRequest) (string, error)
 	}
 
 	return token, nil
+}
+
+func (s *AccountService) recordLoginFailure(key string) {
+	if s.rdb == nil {
+		return
+	}
+	ctx := context.Background()
+	if err := s.rdb.Incr(ctx, key).Err(); err == nil {
+		s.rdb.Expire(ctx, key, 15*time.Minute)
+	}
 }
 
 // Detail returns account info by account number. Uses Redis cache (30s TTL).

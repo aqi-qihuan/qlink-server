@@ -28,7 +28,7 @@ func (s *VisitStatsService) PageRecord(ctx context.Context, accountNo int64, cod
 	}
 
 	var total uint64
-	err := s.conn.QueryRow(ctx, "SELECT count(1) FROM visit_stats WHERE account_no = $1 AND code = $2", accountNo, code).Scan(&total)
+	err := s.conn.QueryRow(ctx, "SELECT count(1) FROM visit_stats FINAL WHERE account_no = $1 AND code = $2", accountNo, code).Scan(&total)
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +36,7 @@ func (s *VisitStatsService) PageRecord(ctx context.Context, accountNo int64, cod
 	from := (page - 1) * size
 	rows, err := s.conn.Query(ctx,
 		`SELECT code, referer, ts, is_new, account_no, province, city, ip, browser_name, os, device_type, start_time
-		 FROM visit_stats WHERE account_no = $1 AND code = $2
+		 FROM visit_stats FINAL WHERE account_no = $1 AND code = $2
 		 ORDER BY ts DESC LIMIT $3, $4`,
 		accountNo, code, from, size)
 	if err != nil {
@@ -75,7 +75,7 @@ func (s *VisitStatsService) PageRecord(ctx context.Context, accountNo int64, cod
 func (s *VisitStatsService) RegionDay(ctx context.Context, accountNo int64, code, startTime, endTime string) ([]vo.RegionDayVO, error) {
 	rows, err := s.conn.Query(ctx,
 		`SELECT province, city, toInt64(sum(pv)) AS pv_count, toInt64(sum(uv)) AS uv_count, toInt64(count(DISTINCT ip)) AS ip_count
-		 FROM visit_stats WHERE account_no = $1 AND code = $2
+		 FROM visit_stats FINAL WHERE account_no = $1 AND code = $2
 		 AND toYYYYMMDD(start_time) BETWEEN toYYYYMMDD(parseDateTimeBestEffort($3)) AND toYYYYMMDD(parseDateTimeBestEffort($4))
 		 GROUP BY province, city ORDER BY pv_count DESC`,
 		accountNo, code, startTime, endTime)
@@ -106,7 +106,7 @@ func (s *VisitStatsService) Trend(ctx context.Context, accountNo int64, code, tr
 		query = `SELECT toString(toYYYYMMDD(start_time)) AS dt,
 				 toInt64(sum(if(is_new = 1, uv, 0))) AS new_uv, toInt64(sum(uv)) AS uv_count,
 				 toInt64(sum(pv)) AS pv_count, toInt64(count(DISTINCT ip)) AS ip_count
-				 FROM visit_stats WHERE account_no = $1 AND code = $2
+				 FROM visit_stats FINAL WHERE account_no = $1 AND code = $2
 				 AND toYYYYMMDD(start_time) BETWEEN toYYYYMMDD(parseDateTimeBestEffort($3)) AND toYYYYMMDD(parseDateTimeBestEffort($4))
 				 GROUP BY dt ORDER BY dt ASC`
 		args = []any{accountNo, code, startTime, endTime}
@@ -114,7 +114,7 @@ func (s *VisitStatsService) Trend(ctx context.Context, accountNo int64, code, tr
 		query = `SELECT toString(toHour(start_time)) AS dt,
 				 toInt64(sum(if(is_new = 1, uv, 0))) AS new_uv, toInt64(sum(uv)) AS uv_count,
 				 toInt64(sum(pv)) AS pv_count, toInt64(count(DISTINCT ip)) AS ip_count
-				 FROM visit_stats WHERE account_no = $1 AND code = $2
+				 FROM visit_stats FINAL WHERE account_no = $1 AND code = $2
 				 AND toYYYYMMDD(start_time) = toYYYYMMDD(parseDateTimeBestEffort($3))
 				 GROUP BY dt ORDER BY dt ASC`
 		args = []any{accountNo, code, startTime}
@@ -124,7 +124,7 @@ func (s *VisitStatsService) Trend(ctx context.Context, accountNo int64, code, tr
 		query = `SELECT toString(toMinute(start_time)) AS dt,
 				 toInt64(sum(if(is_new = 1, uv, 0))) AS new_uv, toInt64(sum(uv)) AS uv_count,
 				 toInt64(sum(pv)) AS pv_count, toInt64(count(DISTINCT ip)) AS ip_count
-				 FROM visit_stats WHERE account_no = $1 AND code = $2
+				 FROM visit_stats FINAL WHERE account_no = $1 AND code = $2
 				 AND start_time >= parseDateTimeBestEffort(toString($3))
 				 AND start_time < parseDateTimeBestEffort(toString($4))
 				 GROUP BY dt ORDER BY dt ASC`
@@ -133,7 +133,7 @@ func (s *VisitStatsService) Trend(ctx context.Context, accountNo int64, code, tr
 		query = `SELECT concat(toString(toYear(start_time)), toString(toISOWeek(start_time))) AS dt,
 				 toInt64(sum(if(is_new = 1, uv, 0))) AS new_uv, toInt64(sum(uv)) AS uv_count,
 				 toInt64(sum(pv)) AS pv_count, toInt64(count(DISTINCT ip)) AS ip_count
-				 FROM visit_stats WHERE account_no = $1 AND code = $2
+				 FROM visit_stats FINAL WHERE account_no = $1 AND code = $2
 				 AND toYYYYMMDD(start_time) BETWEEN toYYYYMMDD(parseDateTimeBestEffort($3)) AND toYYYYMMDD(parseDateTimeBestEffort($4))
 				 GROUP BY dt ORDER BY dt ASC`
 		args = []any{accountNo, code, startTime, endTime}
@@ -165,7 +165,7 @@ func (s *VisitStatsService) FrequentIP(ctx context.Context, accountNo int64, cod
 
 // FrequentReferer returns top referrers by visit count.
 func (s *VisitStatsService) FrequentReferer(ctx context.Context, accountNo int64, code string) ([]vo.RefererItemVO, error) {
-	query := `SELECT referer, toInt64(sum(pv)) AS pv_count FROM visit_stats
+	query := `SELECT referer, toInt64(sum(pv)) AS pv_count FROM visit_stats FINAL
 			 WHERE account_no = $1 AND code = $2
 			 GROUP BY referer ORDER BY pv_count DESC LIMIT 10`
 
@@ -188,7 +188,7 @@ func (s *VisitStatsService) FrequentReferer(ctx context.Context, accountNo int64
 
 func (s *VisitStatsService) frequentQuery(ctx context.Context, accountNo int64, code, field string) ([]vo.FrequentItemVO, error) {
 	query := fmt.Sprintf(
-		`SELECT %s, toInt64(sum(pv)) AS pv_count FROM visit_stats
+		`SELECT %s, toInt64(sum(pv)) AS pv_count FROM visit_stats FINAL
 		 WHERE account_no = $1 AND code = $2
 		 GROUP BY %s ORDER BY pv_count DESC LIMIT 10`, field, field)
 
@@ -254,7 +254,7 @@ func (s *VisitStatsService) DeviceInfo(ctx context.Context, accountNo int64, cod
 
 func (s *VisitStatsService) queryDeviceField(ctx context.Context, accountNo int64, code, column string) ([]vo.DeviceInfoVO, error) {
 	query := fmt.Sprintf(
-		`SELECT %s, toInt64(sum(pv)) AS pv_count FROM visit_stats
+		`SELECT %s, toInt64(sum(pv)) AS pv_count FROM visit_stats FINAL
 		 WHERE account_no = $1 AND code = $2
 		 GROUP BY %s ORDER BY pv_count DESC`, column, column)
 

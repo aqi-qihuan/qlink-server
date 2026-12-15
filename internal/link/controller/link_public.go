@@ -42,13 +42,14 @@ func (ctrl *LinkPublicController) VerifyPassword(c *gin.Context) {
 	tableName := sharding.GetTableName("short_link", tableSuffix)
 
 	var link struct {
-		OriginalUrl string `gorm:"column:original_url"`
-		Password    string `gorm:"column:password"`
-		State       string `gorm:"column:state"`
-		Del         int    `gorm:"column:del"`
+		OriginalUrl string     `gorm:"column:original_url"`
+		Password    string     `gorm:"column:password"`
+		State       string     `gorm:"column:state"`
+		Del         int        `gorm:"column:del"`
+		Expired     *time.Time `gorm:"column:expired"`
 	}
 	err := ctrl.dbs[dbIdx].Table(tableName).
-		Select("original_url, password, state, del").
+		Select("original_url, password, state, del, expired").
 		Where("code = ? AND del = 0", req.Code).
 		First(&link).Error
 	if err != nil {
@@ -56,6 +57,10 @@ func (ctrl *LinkPublicController) VerifyPassword(c *gin.Context) {
 		return
 	}
 
+	if link.Expired != nil && link.Expired.Before(time.Now()) {
+		response.JSON(c, response.BuildCodeAndMsg(1, "short link expired"))
+		return
+	}
 	if link.State == "LOCK" {
 		response.JSON(c, response.BuildCodeAndMsg(1, "short link is locked"))
 		return
@@ -95,14 +100,22 @@ func (ctrl *LinkPublicController) Preview(c *gin.Context) {
 				c.JSON(http.StatusNotFound, gin.H{"code": 1, "message": "short link not found"})
 				return
 			}
+			if isExpiredUnix(cached["expired"]) {
+				c.JSON(http.StatusGone, gin.H{"code": 1, "message": "short link expired"})
+				return
+			}
 			hasPwd := cached["password"] != ""
-			c.JSON(http.StatusOK, gin.H{
+			resp := gin.H{
 				"code":         0,
 				"short_code":   code,
-				"original_url": cached["url"],
 				"state":        cached["state"],
 				"has_password": hasPwd,
-			})
+			}
+			// Never expose the destination of a password-protected link.
+			if !hasPwd {
+				resp["original_url"] = cached["url"]
+			}
+			c.JSON(http.StatusOK, resp)
 			return
 		}
 	}
@@ -113,31 +126,40 @@ func (ctrl *LinkPublicController) Preview(c *gin.Context) {
 	tableName := sharding.GetTableName("short_link", tableSuffix)
 
 	var link struct {
-		Title       string    `gorm:"column:title"`
-		OriginalUrl string    `gorm:"column:original_url"`
-		Domain      string    `gorm:"column:domain"`
-		State       string    `gorm:"column:state"`
-		Password    string    `gorm:"column:password"`
-		Del         int       `gorm:"column:del"`
-		GmtCreate   time.Time `gorm:"column:gmt_create"`
+		Title       string     `gorm:"column:title"`
+		OriginalUrl string     `gorm:"column:original_url"`
+		Domain      string     `gorm:"column:domain"`
+		State       string     `gorm:"column:state"`
+		Password    string     `gorm:"column:password"`
+		Del         int        `gorm:"column:del"`
+		Expired     *time.Time `gorm:"column:expired"`
+		GmtCreate   time.Time  `gorm:"column:gmt_create"`
 	}
 	err := ctrl.dbs[dbIdx].Table(tableName).
-		Select("title, original_url, domain, state, password, del, gmt_create").
+		Select("title, original_url, domain, state, password, del, expired, gmt_create").
 		Where("code = ? AND del = 0", code).
 		First(&link).Error
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"code": 1, "message": "short link not found"})
 		return
 	}
+	if link.Expired != nil && link.Expired.Before(time.Now()) {
+		c.JSON(http.StatusGone, gin.H{"code": 1, "message": "short link expired"})
+		return
+	}
 
-	c.JSON(http.StatusOK, gin.H{
+	resp := gin.H{
 		"code":         0,
 		"short_code":   code,
 		"title":        link.Title,
-		"original_url": link.OriginalUrl,
 		"domain":       link.Domain,
 		"state":        link.State,
 		"has_password": link.Password != "",
 		"created_at":   link.GmtCreate.Format("2006-01-02 15:04:05"),
-	})
+	}
+	// Never expose the destination of a password-protected link.
+	if link.Password == "" {
+		resp["original_url"] = link.OriginalUrl
+	}
+	c.JSON(http.StatusOK, resp)
 }

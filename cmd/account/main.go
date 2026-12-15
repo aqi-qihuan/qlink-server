@@ -51,6 +51,7 @@ func main() {
 	redisPort := getEnv("REDIS_PORT", "26379")
 	redisPwd := getEnv("REDIS_PWD", "")
 	rabbitURL := getEnv("RABBITMQ_URL", "")
+	rpcToken := getEnv("RPC_TOKEN", "rpc-token-default")
 	shopServiceURL := getEnv("SHOP_SERVICE", "http://localhost:8005")
 	storageType := getEnv("STORAGE_TYPE", "local") // "local" or "rustfs"
 
@@ -195,7 +196,9 @@ func main() {
 
 	// Public endpoints (no login required)
 	r.POST("/api/account/v1/register", accountCtrl.Register)
-	r.POST("/api/account/v1/login", accountCtrl.Login)
+	r.POST("/api/account/v1/login",
+		middleware.RedisRateLimiterWithPrefix(rdb, "ratelimit:login:", 10, 60*time.Second),
+		accountCtrl.Login)
 	// Avatar upload happens before registration (user has no account/token yet),
 	// so it cannot require login. Apply a dedicated per-IP quota to prevent abuse.
 	r.POST("/api/account/v1/upload",
@@ -206,7 +209,7 @@ func main() {
 	// Backward-compatible aliases (Java legacy paths)
 	r.GET("/api/account/v1/captcha", accountCtrl.Captcha(notifySvc))
 	r.POST("/api/account/v1/send_code", accountCtrl.SendCode(notifySvc))
-	r.POST("/api/traffic/v1/reduce", trafficCtrl.Reduce) // RPC internal, protected by rpc-token middleware
+	r.POST("/api/traffic/v1/reduce", middleware.RpcTokenMiddleware(rpcToken), trafficCtrl.Reduce) // RPC internal
 
 	// Protected endpoints (login required)
 	auth := r.Group("")

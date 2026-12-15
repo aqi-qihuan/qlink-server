@@ -54,7 +54,7 @@ func (s *VisitStatsService) GetDashboard(ctx context.Context, accountNo int64, c
 	// Total PV/UV/IP in range
 	err := s.conn.QueryRow(ctx,
 		`SELECT toInt64(sum(pv)), toInt64(sum(uv)), toInt64(count(DISTINCT ip))
-		 FROM visit_stats WHERE account_no = $1
+		 FROM visit_stats FINAL WHERE account_no = $1
 		 AND toYYYYMMDD(start_time) BETWEEN $2 AND $3`+codeFilter,
 		rangeArgs...).Scan(&d.TotalPV, &d.TotalUV, &d.TotalIPCount)
 	if err != nil {
@@ -70,7 +70,7 @@ func (s *VisitStatsService) GetDashboard(ctx context.Context, accountNo int64, c
 	}
 	err = s.conn.QueryRow(ctx,
 		`SELECT toInt64(sum(pv)), toInt64(sum(uv)), toInt64(count(DISTINCT ip)), toInt64(sum(if(is_new=1, uv, 0)))
-		 FROM visit_stats WHERE account_no = $1 AND toYYYYMMDD(start_time) = $2`+todayFilter,
+		 FROM visit_stats FINAL WHERE account_no = $1 AND toYYYYMMDD(start_time) = $2`+todayFilter,
 		todayArgs...).Scan(&d.TodayPV, &d.TodayUV, &d.TodayIPCount, &d.TodayNewUV)
 	if err != nil {
 		return nil, fmt.Errorf("dashboard today stats: %w", err)
@@ -78,7 +78,7 @@ func (s *VisitStatsService) GetDashboard(ctx context.Context, accountNo int64, c
 
 	// Top 10 links by PV
 	rows, err := s.conn.Query(ctx,
-		`SELECT code, toInt64(sum(pv)) AS pv_count FROM visit_stats
+		`SELECT code, toInt64(sum(pv)) AS pv_count FROM visit_stats FINAL
 		 WHERE account_no = $1
 		 AND toYYYYMMDD(start_time) BETWEEN $2 AND $3`+codeFilter+`
 		 GROUP BY code ORDER BY pv_count DESC LIMIT 10`,
@@ -106,7 +106,7 @@ func (s *VisitStatsService) GetDashboard(ctx context.Context, accountNo int64, c
 	}
 	trendRows, err := s.conn.Query(ctx,
 		`SELECT toString(toYYYYMMDD(start_time)) AS dt, toInt64(sum(pv)) AS pv_count, toInt64(sum(uv)) AS uv_count
-		 FROM visit_stats WHERE account_no = $1
+		 FROM visit_stats FINAL WHERE account_no = $1
 		 AND toYYYYMMDD(start_time) BETWEEN $2 AND $3`+trendFilter+`
 		 GROUP BY dt ORDER BY dt ASC`,
 		trendArgs...)
@@ -160,7 +160,7 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 	// Total PV/UV/NewUV
 	err := s.conn.QueryRow(ctx,
 		`SELECT toInt64(sum(pv)), toInt64(sum(uv)), toInt64(sum(if(is_new=1, uv, 0)))
-		 FROM visit_stats WHERE account_no = $1 AND code = $2
+		 FROM visit_stats FINAL WHERE account_no = $1 AND code = $2
 		 AND toYYYYMMDD(start_time) BETWEEN $3 AND $4`,
 		accountNo, code, startTime, endTime).Scan(&a.TotalPV, &a.TotalUV, &a.NewUV)
 	if err != nil {
@@ -169,7 +169,7 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 
 	// Top referrers
 	refRows, err := s.conn.Query(ctx,
-		`SELECT referer, toInt64(sum(pv)) AS pv_count FROM visit_stats
+		`SELECT referer, toInt64(sum(pv)) AS pv_count FROM visit_stats FINAL
 		 WHERE account_no = $1 AND code = $2
 		 AND toYYYYMMDD(start_time) BETWEEN $3 AND $4
 		 GROUP BY referer ORDER BY pv_count DESC LIMIT 10`,
@@ -188,7 +188,7 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 	// Regions
 	regRows, err := s.conn.Query(ctx,
 		`SELECT province, city, toInt64(sum(pv)) AS pv_count, toInt64(sum(uv)) AS uv_count, toInt64(count(DISTINCT ip)) AS ip_count
-		 FROM visit_stats WHERE account_no = $1 AND code = $2
+		 FROM visit_stats FINAL WHERE account_no = $1 AND code = $2
 		 AND toYYYYMMDD(start_time) BETWEEN $3 AND $4
 		 GROUP BY province, city ORDER BY pv_count DESC`,
 		accountNo, code, startTime, endTime)
@@ -205,7 +205,7 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 
 	// Device distribution
 	devRows, err := s.conn.Query(ctx,
-		`SELECT device_type, toInt64(sum(pv)) AS pv_count FROM visit_stats
+		`SELECT device_type, toInt64(sum(pv)) AS pv_count FROM visit_stats FINAL
 		 WHERE account_no = $1 AND code = $2
 		 AND toYYYYMMDD(start_time) BETWEEN $3 AND $4
 		 GROUP BY device_type ORDER BY pv_count DESC`,
@@ -224,7 +224,7 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 
 	// OS
 	osRows, err := s.conn.Query(ctx,
-		`SELECT os, toInt64(sum(pv)) AS pv_count FROM visit_stats
+		`SELECT os, toInt64(sum(pv)) AS pv_count FROM visit_stats FINAL
 		 WHERE account_no = $1 AND code = $2
 		 AND toYYYYMMDD(start_time) BETWEEN $3 AND $4
 		 GROUP BY os ORDER BY pv_count DESC`,
@@ -243,7 +243,7 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 
 	// Browsers
 	brRows, err := s.conn.Query(ctx,
-		`SELECT browser_name, toInt64(sum(pv)) AS pv_count FROM visit_stats
+		`SELECT browser_name, toInt64(sum(pv)) AS pv_count FROM visit_stats FINAL
 		 WHERE account_no = $1 AND code = $2
 		 AND toYYYYMMDD(start_time) BETWEEN $3 AND $4
 		 GROUP BY browser_name ORDER BY pv_count DESC`,
@@ -265,7 +265,7 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 		`SELECT toString(toYYYYMMDD(start_time)) AS dt,
 		 toInt64(sum(if(is_new=1, uv, 0))) AS new_uv, toInt64(sum(uv)) AS uv_count,
 		 toInt64(sum(pv)) AS pv_count, toInt64(count(DISTINCT ip)) AS ip_count
-		 FROM visit_stats WHERE account_no = $1 AND code = $2
+		 FROM visit_stats FINAL WHERE account_no = $1 AND code = $2
 		 AND toYYYYMMDD(start_time) BETWEEN $3 AND $4
 		 GROUP BY dt ORDER BY dt ASC`,
 		accountNo, code, startTime, endTime)
@@ -298,7 +298,7 @@ func (s *VisitStatsService) ExportCSV(ctx context.Context, accountNo int64, code
 	rows, err := s.conn.Query(ctx,
 		`SELECT code, referer, toString(start_time) AS visit_time, is_new, ip, province, city,
 		 browser_name, os, device_type, pv, uv
-		 FROM visit_stats WHERE account_no = $1 AND code = $2
+		 FROM visit_stats FINAL WHERE account_no = $1 AND code = $2
 		 AND toYYYYMMDD(start_time) BETWEEN $3 AND $4
 		 ORDER BY start_time DESC LIMIT 10000`,
 		accountNo, code, startTime, endTime)
@@ -334,7 +334,7 @@ func (s *VisitStatsService) GetGeo(ctx context.Context, accountNo int64, code, s
 		endTime = time.Now().Format("20060102")
 	}
 
-	query := `SELECT province, toInt64(sum(pv)) AS pv_count FROM visit_stats
+	query := `SELECT province, toInt64(sum(pv)) AS pv_count FROM visit_stats FINAL
 		 WHERE account_no = $1
 		 AND toYYYYMMDD(start_time) BETWEEN $2 AND $3`
 	args := []any{accountNo, startTime, endTime}

@@ -11,11 +11,11 @@ import (
 
 	"github.com/aqi/qlink-server/internal/common/alert"
 	commonconfig "github.com/aqi/qlink-server/internal/common/config"
-	"github.com/aqi/qlink-server/internal/common/constant"
 	"github.com/aqi/qlink-server/internal/common/interceptor"
 	"github.com/aqi/qlink-server/internal/common/middleware"
 	"github.com/aqi/qlink-server/internal/common/mq"
 	"github.com/aqi/qlink-server/internal/common/registry"
+	"github.com/aqi/qlink-server/internal/common/scheduler"
 	"github.com/aqi/qlink-server/internal/common/telemetry"
 	"github.com/aqi/qlink-server/internal/common/util"
 	"github.com/aqi/qlink-server/internal/link/config"
@@ -144,12 +144,10 @@ func main() {
 	linkApiCtrl.SetABTestService(abTestService)
 	linkPublicCtrl := controller.NewLinkPublicController(dbs, rdb)
 	opLogCtrl := controller.NewOperationLogController(opLogSvc)
-	batchCtrl := controller.NewBatchController(dbs, rmq, opLogSvc)
+	batchCtrl := controller.NewBatchController(dbs, rdb, rmq, opLogSvc)
 	safeCheckCtrl := controller.NewSafeCheckController(urlChecker)
 	abuseCtrl := controller.NewAbuseReportController(db0, opLogSvc)
 	brandCtrl := controller.NewBrandConfigController(db0)
-
-	// Redis 缓存预热: 批量加载热点短链到缓存	warmupCache(dbs, rdb)
 
 	// Gin router
 	r := gin.Default()
@@ -169,11 +167,13 @@ func main() {
 	// API routes
 	api := r.Group("/api")
 	{
-		// RPC internal (no login required)
-		api.POST("/link/v1/check", shortLinkCtrl.Check)
+		// RPC internal (requires rpc-token)
+		api.POST("/link/v1/check", middleware.RpcTokenMiddleware(rpcToken), shortLinkCtrl.Check)
 
 		// Public password verify (no auth)
-		api.POST("/public/link/verify-password", linkPublicCtrl.VerifyPassword)
+		api.POST("/public/link/verify-password",
+			middleware.RedisRateLimiterWithPrefix(rdb, "ratelimit:verifypwd:", 10, 60*time.Second),
+			linkPublicCtrl.VerifyPassword)
 
 		// Public brand config (used by preview page, no auth)
 		api.GET("/public/brand_config/:account_no", brandCtrl.PublicGet)
@@ -252,6 +252,20 @@ func main() {
 		}
 	}
 
+	// Scheduler: expire old links, reconcile the dual-written tables.
+	sched := scheduler.New()
+	sched.Register(&scheduler.Task{
+		Name:     "expiredLinkCleanup",
+		Interval: 1 * time.Hour,
+		Handler:  shortLinkSvc.CleanupExpiredLinks,
+	})
+	sched.Register(&scheduler.Task{
+		Name:     "linkTableReconcile",
+		Interval: 6 * time.Hour,
+		Handler:  shortLinkSvc.ReconcileLinkTables,
+	})
+	sched.Start()
+
 	// Service Registry (replaces Nacos)
 	reg := registry.New(30 * time.Second)
 	reg.Register(&registry.ServiceInstance{
@@ -262,7 +276,7 @@ func main() {
 
 	srv := commonconfig.NewHTTPServer(port, r)
 	log.Printf("Link service starting on port %s", port)
-	if err := commonconfig.RunHTTPServer(context.Background(), srv, reg.Stop); err != nil {
+	if err := commonconfig.RunHTTPServer(context.Background(), srv, reg.Stop, sched.Stop); err != nil {
 		log.Fatalf("server start failed: %v", err)
 	}
 }
@@ -272,62 +286,4 @@ func getEnv(key, defaultVal string) string {
 		return v
 	}
 	return defaultVal
-}
-
-// warmupCache batch-loads active short links into Redis cache at startup.
-// This eliminates cold-start latency for the redirect hot path.
-func warmupCache(dbs []*gorm.DB, rdb *redis.Client) {
-	if rdb == nil {
-		log.Println("[Cache] warmup skipped: Redis not available")
-		return
-	}
-
-	const warmupLimit = 200 // 每张表预热条数上限
-	ctx := context.Background()
-
-	type cacheRow struct {
-		Code        string `gorm:"column:code"`
-		OriginalUrl string `gorm:"column:original_url"`
-		Del         int    `gorm:"column:del"`
-		State       string `gorm:"column:state"`
-		AccountNo   int64  `gorm:"column:account_no"`
-	}
-
-	totalCached := 0
-	tableSuffixes := []string{"0", "a"}
-	for dbIdx, db := range dbs {
-		for _, suffix := range tableSuffixes {
-			tableName := "short_link_" + suffix
-			var rows []cacheRow
-			err := db.Table(tableName).
-				Select("code, original_url, del, state, account_no").
-				Where("del = 0").
-				Limit(warmupLimit).
-				Find(&rows).Error
-			if err != nil {
-				log.Printf("[Cache] warmup query error on ds%d.%s: %v", dbIdx, tableName, err)
-				continue
-			}
-
-			// Pipeline HSET for batch write
-			pipe := rdb.Pipeline()
-			for _, row := range rows {
-				cacheKey := constant.FormatShortLinkCacheKey(row.Code)
-				pipe.HSet(ctx, cacheKey,
-					"url", row.OriginalUrl,
-					"del", row.Del,
-					"state", row.State,
-					"account_no", fmt.Sprintf("%d", row.AccountNo),
-				)
-				pipe.Expire(ctx, cacheKey, 10*time.Minute)
-			}
-			if _, err := pipe.Exec(ctx); err != nil {
-				log.Printf("[Cache] warmup pipeline error on ds%d.%s: %v", dbIdx, tableName, err)
-				continue
-			}
-			totalCached += len(rows)
-			log.Printf("[Cache] warmup: ds%d.%s loaded %d entries", dbIdx, tableName, len(rows))
-		}
-	}
-	log.Printf("[Cache] warmup complete: %d total entries loaded into Redis", totalCached)
 }

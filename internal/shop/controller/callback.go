@@ -59,16 +59,20 @@ func (ctrl *CallbackController) WechatCallback(c *gin.Context) {
 		return
 	}
 
-	// Verify signature if WeChat API key is configured
-	if ctrl.payCfg.WechatAPIKey != "" {
-		params := xmlToMap(string(rawBody))
-		if !component.VerifyWechatV2Sign(params, ctrl.payCfg.WechatAPIKey) {
-			log.Printf("[WeChat Callback] signature verification failed")
-			c.JSON(http.StatusOK, gin.H{"code": "FAIL", "message": "签名验证失败"})
-			return
-		}
-		log.Printf("[WeChat Callback] signature verified")
+	// Signature verification is mandatory: reject when the API key is not
+	// configured instead of silently accepting unsigned callbacks.
+	if ctrl.payCfg.WechatAPIKey == "" {
+		log.Printf("[WeChat Callback] rejected: WechatAPIKey is not configured")
+		c.JSON(http.StatusOK, gin.H{"code": "FAIL", "message": "支付未配置"})
+		return
 	}
+	params := xmlToMap(string(rawBody))
+	if !component.VerifyWechatV2Sign(params, ctrl.payCfg.WechatAPIKey) {
+		log.Printf("[WeChat Callback] signature verification failed")
+		c.JSON(http.StatusOK, gin.H{"code": "FAIL", "message": "签名验证失败"})
+		return
+	}
+	log.Printf("[WeChat Callback] signature verified")
 
 	outTradeNo := notif.OutTradeNo
 	if outTradeNo != "" {
@@ -98,15 +102,19 @@ func (ctrl *CallbackController) AlipayCallback(c *gin.Context) {
 	outTradeNo := params["out_trade_no"]
 	tradeStatus := params["trade_status"]
 
-	// Verify signature if Alipay public key is configured
-	if ctrl.payCfg.AliPublicKey != "" {
-		if !component.VerifyAlipaySign(params, ctrl.payCfg.AliPublicKey) {
-			log.Printf("[Alipay Callback] signature verification failed for order: %s", outTradeNo)
-			c.String(http.StatusOK, "fail")
-			return
-		}
-		log.Printf("[Alipay Callback] signature verified for order: %s", outTradeNo)
+	// Signature verification is mandatory: reject when the public key is not
+	// configured instead of silently accepting unsigned callbacks.
+	if ctrl.payCfg.AliPublicKey == "" {
+		log.Printf("[Alipay Callback] rejected: AliPublicKey is not configured")
+		c.String(http.StatusOK, "fail")
+		return
 	}
+	if !component.VerifyAlipaySign(params, ctrl.payCfg.AliPublicKey) {
+		log.Printf("[Alipay Callback] signature verification failed for order: %s", outTradeNo)
+		c.String(http.StatusOK, "fail")
+		return
+	}
+	log.Printf("[Alipay Callback] signature verified for order: %s", outTradeNo)
 
 	if (tradeStatus == "TRADE_SUCCESS" || tradeStatus == "TRADE_FINISHED") && outTradeNo != "" {
 		ctrl.processOrderCallbackMsg(c.Request.Context(), outTradeNo)

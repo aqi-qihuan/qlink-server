@@ -19,10 +19,9 @@ func LoginInterceptor() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
+		// Only accept the token from the header; query-string tokens leak into
+		// access logs, browser history and referrers.
 		token := c.GetHeader("token")
-		if token == "" {
-			token = c.Query("token")
-		}
 		if token == "" {
 			response.JSON(c, response.BuildResult(enums.ACCOUNT_UNLOGIN))
 			c.Abort()

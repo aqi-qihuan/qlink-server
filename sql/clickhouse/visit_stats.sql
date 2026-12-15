@@ -29,4 +29,5 @@ CREATE TABLE IF NOT EXISTS visit_stats.visit_stats
 ENGINE = ReplacingMergeTree(ts)
 PARTITION BY toYYYYMMDD(start_time)
 ORDER BY (account_no, code, start_time, end_time, province, city, referer, is_new, ip, browser_name, os, device_type)
+TTL start_time + INTERVAL 180 DAY
 SETTINGS index_granularity = 8192;

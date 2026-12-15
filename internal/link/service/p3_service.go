@@ -2,8 +2,10 @@ package service
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -17,21 +19,27 @@ var maliciousPatterns = []string{
 
 // URLSafeChecker performs basic URL safety validation.
 type URLSafeChecker struct {
-	client *http.Client
+	client       *http.Client
+	allowPrivate bool // test-only escape hatch (URL_SAFE_CHECK_ALLOW_PRIVATE=true)
 }
 
 func NewURLSafeChecker() *URLSafeChecker {
-	return &URLSafeChecker{
-		client: &http.Client{
-			Timeout: 10 * time.Second,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 5 {
-					return fmt.Errorf("too many redirects")
-				}
-				return nil
-			},
+	c := &URLSafeChecker{
+		allowPrivate: strings.EqualFold(os.Getenv("URL_SAFE_CHECK_ALLOW_PRIVATE"), "true"),
+	}
+	c.client = &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("too many redirects")
+			}
+			if !c.allowPrivate && isBlockedHost(req.URL.Hostname()) {
+				return fmt.Errorf("redirect target host is not allowed")
+			}
+			return nil
 		},
 	}
+	return c
 }
 
 // Check validates URL safety.
@@ -50,6 +58,12 @@ func (c *URLSafeChecker) Check(rawURL string) *vo.URLSafeCheckVO {
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		result.Safe = false
 		result.Message = fmt.Sprintf("Unsupported protocol: %s", parsed.Scheme)
+		return result
+	}
+	// Block SSRF targets (loopback, private, link-local, metadata endpoints).
+	if !c.allowPrivate && isBlockedHost(parsed.Hostname()) {
+		result.Safe = false
+		result.Message = "URL host is not allowed"
 		return result
 	}
 
@@ -96,6 +110,10 @@ func (c *URLSafeChecker) Check(rawURL string) *vo.URLSafeCheckVO {
 }
 
 func (c *URLSafeChecker) doHEAD(rawURL string) (*http.Response, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || (!c.allowPrivate && isBlockedHost(u.Hostname())) {
+		return nil, fmt.Errorf("url host is not allowed")
+	}
 	req, err := http.NewRequest("HEAD", rawURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("invalid URL: %w", err)
@@ -111,4 +129,34 @@ type AbuseReportService struct {
 
 func NewAbuseReportService(opLog *OperationLogService) *AbuseReportService {
 	return &AbuseReportService{opLog: opLog}
+}
+
+// isBlockedHost reports whether host resolves to a loopback, private,
+// link-local, multicast or unspecified address (SSRF protection).
+func isBlockedHost(host string) bool {
+	if host == "" {
+		return true
+	}
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return isBlockedIP(ip)
+	}
+	ips, err := net.LookupIP(h)
+	if err != nil {
+		return false // unresolvable; the HEAD request will simply fail
+	}
+	for _, ip := range ips {
+		if isBlockedIP(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBlockedIP(ip net.IP) bool {
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
 }

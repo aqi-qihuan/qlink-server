@@ -46,6 +46,10 @@ func (ctrl *ShortLinkController) Check(c *gin.Context) {
 		return
 	}
 	code := req.Code
+	if !sharding.IsValidShortLinkCode(code) {
+		response.JSON(c, response.BuildSuccessData(false))
+		return
+	}
 	// Check existence across shards
 	dbPrefix, tableSuffix := sharding.RouteShortLink(code)
 	dbIdx := sharding.GetDBIndexByPrefix(dbPrefix)
@@ -70,6 +74,10 @@ func (ctrl *ShortLinkController) Add(c *gin.Context) {
 	var req request.ShortLinkAddRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.JSON(c, response.BuildError("invalid request body"))
+		return
+	}
+	if ctrl.rmq == nil {
+		response.JSON(c, response.BuildError("message queue unavailable, please retry later"))
 		return
 	}
 
@@ -155,11 +163,16 @@ func (ctrl *ShortLinkController) Add(c *gin.Context) {
 	})
 	eventMsg.Content = string(content)
 
-	if ctrl.rmq != nil {
-		if err := ctrl.rmq.PublishJSON("short_link.event.exchange",
-			"short_link.add.link.mapping.routing.key", eventMsg); err != nil {
-			log.Printf("[MQ] publish short link add error: %v", err)
+	if err := ctrl.rmq.PublishJSON("short_link.event.exchange",
+		"short_link.add.link.mapping.routing.key", eventMsg); err != nil {
+		log.Printf("[MQ] publish short link add error: %v", err)
+		// Roll back the Redis quota pre-decrement and code lock so the user can retry.
+		if ctrl.rdb != nil {
+			ctrl.rdb.Incr(c.Request.Context(), constant.FormatDayTotalTrafficKey(loginUser.AccountNo))
+			ctrl.rdb.Del(c.Request.Context(), constant.FormatCodeLockKey(code))
 		}
+		response.JSON(c, response.BuildError("create short link failed, please retry"))
+		return
 	}
 
 	response.JSON(c, response.BuildSuccessData(gin.H{
@@ -264,6 +277,14 @@ func (ctrl *ShortLinkController) Del(c *gin.Context) {
 		response.JSON(c, response.BuildError("invalid request body"))
 		return
 	}
+	if req.Code != "" && !sharding.IsValidShortLinkCode(req.Code) {
+		response.JSON(c, response.BuildError("invalid short link code"))
+		return
+	}
+	if ctrl.rmq == nil {
+		response.JSON(c, response.BuildError("message queue unavailable, please retry later"))
+		return
+	}
 
 	// Publish delete event
 	eventMsg := model.EventMessage{
@@ -280,9 +301,11 @@ func (ctrl *ShortLinkController) Del(c *gin.Context) {
 	})
 	eventMsg.Content = string(content)
 
-	if ctrl.rmq != nil {
-		ctrl.rmq.PublishJSON("short_link.event.exchange",
-			"short_link.del.link.mapping.routing.key", eventMsg)
+	if err := ctrl.rmq.PublishJSON("short_link.event.exchange",
+		"short_link.del.link.mapping.routing.key", eventMsg); err != nil {
+		log.Printf("[MQ] publish short link delete error: %v", err)
+		response.JSON(c, response.BuildError("delete short link failed, please retry"))
+		return
 	}
 
 	response.JSON(c, response.BuildSuccess())
@@ -306,6 +329,14 @@ func (ctrl *ShortLinkController) Update(c *gin.Context) {
 		response.JSON(c, response.BuildError("invalid request body"))
 		return
 	}
+	if req.Code != "" && !sharding.IsValidShortLinkCode(req.Code) {
+		response.JSON(c, response.BuildError("invalid short link code"))
+		return
+	}
+	if ctrl.rmq == nil {
+		response.JSON(c, response.BuildError("message queue unavailable, please retry later"))
+		return
+	}
 
 	// Publish update event
 	eventMsg := model.EventMessage{
@@ -315,20 +346,24 @@ func (ctrl *ShortLinkController) Update(c *gin.Context) {
 		AccountNo:        loginUser.AccountNo,
 	}
 	content, _ := json.Marshal(map[string]any{
-		"id":          req.ID,
-		"groupId":     req.GroupID,
-		"title":       req.Title,
-		"originalUrl": req.OriginalUrl,
-		"domain":      req.Domain,
-		"code":        req.Code,
-		"expired":     req.Expired,
-		"accountNo":   loginUser.AccountNo,
+		"id":           req.ID,
+		"groupId":      req.GroupID,
+		"title":        req.Title,
+		"originalUrl":  req.OriginalUrl,
+		"domain":       req.Domain,
+		"code":         req.Code,
+		"expired":      req.Expired,
+		"password":     req.Password,
+		"passwordHint": req.PasswordHint,
+		"accountNo":    loginUser.AccountNo,
 	})
 	eventMsg.Content = string(content)
 
-	if ctrl.rmq != nil {
-		ctrl.rmq.PublishJSON("short_link.event.exchange",
-			"short_link.update.link.mapping.routing.key", eventMsg)
+	if err := ctrl.rmq.PublishJSON("short_link.event.exchange",
+		"short_link.update.link.mapping.routing.key", eventMsg); err != nil {
+		log.Printf("[MQ] publish short link update error: %v", err)
+		response.JSON(c, response.BuildError("update short link failed, please retry"))
+		return
 	}
 
 	response.JSON(c, response.BuildSuccess())
@@ -360,6 +395,10 @@ func (ctrl *ShortLinkController) Status(c *gin.Context) {
 		response.JSON(c, response.BuildError("invalid state, must be ACTIVE/INACTIVE/LOCK"))
 		return
 	}
+	if !sharding.IsValidShortLinkCode(req.Code) {
+		response.JSON(c, response.BuildError("invalid short link code"))
+		return
+	}
 
 	// Direct DB update (sync, no MQ needed for simple state toggle)
 	dbPrefix, tableSuffix := sharding.RouteShortLink(req.Code)
@@ -386,6 +425,16 @@ func (ctrl *ShortLinkController) Status(c *gin.Context) {
 		return
 	}
 
+	// Keep the list-side mapping table in sync with the redirect table.
+	mDbIdx, mTableIdx := sharding.RouteGroupCodeMapping(loginUser.AccountNo, req.GroupID)
+	mTableName := sharding.GetTableName("group_code_mapping", fmt.Sprintf("%d", mTableIdx))
+	if err := ctrl.dbs[mDbIdx].Exec(
+		"UPDATE "+mTableName+" SET state = ? WHERE code = ? AND account_no = ? AND group_id = ? AND del = 0",
+		req.State, req.Code, loginUser.AccountNo, req.GroupID,
+	).Error; err != nil {
+		log.Printf("[Status] update mapping state failed: %v", err)
+	}
+
 	// Invalidate Redis cache so next Dispatch picks up new state
 	if ctrl.rdb != nil {
 		ctrl.rdb.Del(c, constant.FormatShortLinkCacheKey(req.Code))
@@ -407,6 +456,17 @@ func (ctrl *ShortLinkController) Summary(c *gin.Context) {
 	if loginUser == nil {
 		response.JSON(c, response.BuildResult(enums.ACCOUNT_UNLOGIN))
 		return
+	}
+
+	summaryCacheKey := constant.RedisKey(fmt.Sprintf("link:summary:%d", loginUser.AccountNo))
+	if ctrl.rdb != nil {
+		if cached, err := ctrl.rdb.Get(c.Request.Context(), summaryCacheKey).Result(); err == nil && cached != "" {
+			var cachedVO linkvo.LinkSummaryVO
+			if json.Unmarshal([]byte(cached), &cachedVO) == nil {
+				response.JSON(c, response.BuildSuccessData(cachedVO))
+				return
+			}
+		}
 	}
 
 	result := linkvo.LinkSummaryVO{}
@@ -438,6 +498,11 @@ func (ctrl *ShortLinkController) Summary(c *gin.Context) {
 		}
 	}
 
+	if ctrl.rdb != nil {
+		if b, err := json.Marshal(result); err == nil {
+			ctrl.rdb.Set(c.Request.Context(), summaryCacheKey, string(b), 30*time.Second)
+		}
+	}
 	response.JSON(c, response.BuildSuccessData(result))
 }
 
@@ -470,7 +535,7 @@ func (ctrl *ShortLinkController) acquireCodeLock(ctx context.Context, code strin
 			return 0;
 		end
 	`)
-	result, err := script.Run(ctx, ctrl.rdb, []string{code},
+	result, err := script.Run(ctx, ctrl.rdb, []string{constant.FormatCodeLockKey(code)},
 		fmt.Sprintf("%d", accountNo), 100).Int()
 	if err != nil {
 		log.Printf("[Redis] acquire code lock error: %v", err)

@@ -38,6 +38,8 @@ var (
 	metricsRegistry   *prometheus.Registry
 	requestsTotal     *prometheus.CounterVec
 	requestDuration   *prometheus.HistogramVec
+	cacheRequests     *prometheus.CounterVec
+	visitLogDropped   prometheus.Counter
 	startupTracerOnce sync.Once
 )
 
@@ -57,7 +59,15 @@ func ensureMetrics() {
 			Help:    "HTTP request latency in seconds.",
 			Buckets: prometheus.DefBuckets,
 		}, []string{"service", "method", "route"})
-		metricsRegistry.MustRegister(requestsTotal, requestDuration)
+		cacheRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "qlink_redirect_cache_total",
+			Help: "Short link redirect cache lookups by result (hit/miss/negative).",
+		}, []string{"service", "result"})
+		visitLogDropped = prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "qlink_visit_log_dropped_total",
+			Help: "Visit log events dropped because the async queue was full.",
+		})
+		metricsRegistry.MustRegister(requestsTotal, requestDuration, cacheRequests, visitLogDropped)
 	})
 }
 
@@ -198,6 +208,10 @@ func HTTPMiddleware(serviceName string) gin.HandlerFunc {
 			status = http.StatusOK
 		}
 		span.SetAttributes(attribute.Int("http.status_code", status))
+		traceID := ""
+		if sc := oteltrace.SpanFromContext(ctx).SpanContext(); sc.IsValid() {
+			traceID = sc.TraceID().String()
+		}
 		if status >= http.StatusInternalServerError {
 			span.SetStatus(codes.Error, "server error")
 			span.RecordError(fmt.Errorf("http status %d", status))
@@ -213,12 +227,27 @@ func HTTPMiddleware(serviceName string) gin.HandlerFunc {
 			"status":  strconv.Itoa(status),
 		}
 		requestsTotal.With(labels).Inc()
+		elapsed := time.Since(start)
 		requestDuration.With(prometheus.Labels{
 			"service": serviceName,
 			"method":  c.Request.Method,
 			"route":   route,
-		}).Observe(time.Since(start).Seconds())
+		}).Observe(elapsed.Seconds())
+		log.Printf("access service=%s method=%s route=%s status=%d dur_ms=%.2f trace_id=%s",
+			serviceName, c.Request.Method, route, status, float64(elapsed.Milliseconds()), traceID)
 	}
+}
+
+// RecordRedirectCache records a redirect cache lookup outcome (hit/miss/negative).
+func RecordRedirectCache(service, result string) {
+	ensureMetrics()
+	cacheRequests.WithLabelValues(service, result).Inc()
+}
+
+// RecordVisitLogDropped increments the dropped visit-log counter.
+func RecordVisitLogDropped() {
+	ensureMetrics()
+	visitLogDropped.Inc()
 }
 
 // StartSpan 供非 HTTP 链路（Kafka / 定时任务 / 启动事件）手工创建 span。

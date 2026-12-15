@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aqi/qlink-server/internal/common/constant"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 )
@@ -154,7 +155,7 @@ func RedisRateLimiter(rdb *redis.Client, maxReqs int, window time.Duration) gin.
 
 	return func(c *gin.Context) {
 		ip := c.ClientIP()
-		key := fmt.Sprintf("ratelimit:%s", ip)
+		key := constant.RedisKey(fmt.Sprintf("ratelimit:%s", ip))
 		now := time.Now().UnixMilli()
 
 		result, err := script.Run(ctx, rdb, []string{key}, maxReqs, window.Milliseconds(), now).Int()
@@ -193,7 +194,7 @@ func RedisRateLimiterWithPrefix(rdb *redis.Client, keyPrefix string, maxReqs int
 	`)
 	return func(c *gin.Context) {
 		ip := c.ClientIP()
-		key := fmt.Sprintf("%s%s", keyPrefix, ip)
+		key := constant.RedisKey(fmt.Sprintf("%s%s", keyPrefix, ip))
 		now := time.Now().UnixMilli()
 		result, err := script.Run(ctx, rdb, []string{key}, maxReqs, window.Milliseconds(), now).Int()
 		if err != nil {

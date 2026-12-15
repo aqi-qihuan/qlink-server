@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/aqi/qlink-server/internal/common/constant"
 	"github.com/aqi/qlink-server/internal/common/model"
 	"github.com/aqi/qlink-server/internal/common/mq"
+	"github.com/aqi/qlink-server/internal/common/telemetry"
 	"github.com/aqi/qlink-server/internal/common/util"
 	"github.com/aqi/qlink-server/internal/link/service"
 	"github.com/aqi/qlink-server/internal/link/sharding"
@@ -39,15 +41,92 @@ type LinkApiController struct {
 	kafka         *mq.KafkaProducer
 	codeRegexp    *regexp.Regexp
 	abTestService *service.ABTestService
+	visitCh       chan visitLogItem
+	inflight      flightGroup
 }
 
 func NewLinkApiController(dbs []*gorm.DB, kafka *mq.KafkaProducer, rdb *redis.Client) *LinkApiController {
-	return &LinkApiController{
+	ctrl := &LinkApiController{
 		dbs:        dbs,
 		kafka:      kafka,
 		rdb:        rdb,
 		codeRegexp: regexp.MustCompile(`^[a-z0-9A-Z]+$`),
+		visitCh:    make(chan visitLogItem, 4096),
 	}
+	if kafka != nil {
+		for i := 0; i < 4; i++ {
+			go ctrl.visitWorker()
+		}
+	}
+	return ctrl
+}
+
+type visitLogItem struct {
+	ctx       context.Context
+	code      string
+	accountNo int64
+	ip        string
+	userAgent string
+	referer   string
+	ts        int64
+}
+
+type flightCall struct {
+	done chan struct{}
+	val  any
+	err  error
+}
+
+type flightGroup struct {
+	mu sync.Mutex
+	m  map[string]*flightCall
+}
+
+// Do deduplicates concurrent cache-miss DB loads for the same short code.
+func (g *flightGroup) Do(key string, fn func() (any, error)) (any, error) {
+	g.mu.Lock()
+	if g.m == nil {
+		g.m = make(map[string]*flightCall)
+	}
+	if c, ok := g.m[key]; ok {
+		g.mu.Unlock()
+		<-c.done
+		return c.val, c.err
+	}
+	c := &flightCall{done: make(chan struct{})}
+	g.m[key] = c
+	g.mu.Unlock()
+
+	c.val, c.err = fn()
+	close(c.done)
+	g.mu.Lock()
+	delete(g.m, key)
+	g.mu.Unlock()
+	return c.val, c.err
+}
+
+type shortLinkRow struct {
+	OriginalUrl string     `gorm:"column:original_url"`
+	Expired     *time.Time `gorm:"column:expired"`
+	State       string     `gorm:"column:state"`
+	Del         int        `gorm:"column:del"`
+	Code        string     `gorm:"column:code"`
+	Password    string     `gorm:"column:password"`
+	AccountNo   int64      `gorm:"column:account_no"`
+}
+
+func (ctrl *LinkApiController) fetchShortLink(code string, dbIdx int, tableName string) (*shortLinkRow, error) {
+	v, err := ctrl.inflight.Do("sl:"+code, func() (any, error) {
+		var row shortLinkRow
+		if err := ctrl.dbs[dbIdx].Table(tableName).Where("code = ? AND del = 0", code).First(&row).Error; err != nil {
+			return nil, err
+		}
+		return &row, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*shortLinkRow), nil
 }
 
 // SetABTestService injects AB test service for Dispatch routing.
@@ -78,9 +157,15 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 		cached, err := ctrl.rdb.HGetAll(c, cacheKey).Result()
 		if err == nil && len(cached) > 0 {
 			// 缓存命中
+			telemetry.RecordRedirectCache("qlink-link", "hit")
 			// 负缓存：仅表示"上次回源未找到"，随时可能被异步落库推翻，返回 404。
 			if cached[negativeCacheField] == "1" {
+				telemetry.RecordRedirectCache("qlink-link", "negative")
 				c.String(http.StatusNotFound, "short link not found")
+				return
+			}
+			if isExpiredUnix(cached["expired"]) {
+				c.String(http.StatusGone, "short link is expired")
 				return
 			}
 			if cached["del"] == "1" || cached["state"] == "LOCK" {
@@ -98,7 +183,7 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 			cachedAccountNo, _ := strconv.ParseInt(cached["account_no"], 10, 64)
 			ctrl.sendVisitLog(c, code, cachedAccountNo)
 			originalUrl := util.RemoveUrlPrefix(cached["url"])
-			c.Redirect(http.StatusFound, originalUrl)
+			ctrl.redirectWithAB(c, code, originalUrl)
 			return
 		}
 	}
@@ -108,18 +193,8 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 	dbIdx := sharding.GetDBIndexByPrefix(dbPrefix)
 	tableName := sharding.GetTableName("short_link", tableSuffix)
 
-	var shortLink struct {
-		OriginalUrl string  `gorm:"column:original_url"`
-		Expired     *string `gorm:"column:expired"`
-		State       string  `gorm:"column:state"`
-		Del         int     `gorm:"column:del"`
-		Code        string  `gorm:"column:code"`
-		Password    string  `gorm:"column:password"`
-		AccountNo   int64   `gorm:"column:account_no"`
-	}
-	err := ctrl.dbs[dbIdx].Table(tableName).
-		Where("code = ? AND del = 0", code).
-		First(&shortLink).Error
+	telemetry.RecordRedirectCache("qlink-link", "miss")
+	shortLink, err := ctrl.fetchShortLink(code, dbIdx, tableName)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// Cache negative result (cache penetration protection) ONLY for
@@ -156,6 +231,10 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 	}
 
 	// Step 3: 写入 Redis 缓存（HSET + EXPIRE 原子，避免无 TTL 的永久脏缓存）
+	expiredField := ""
+	if shortLink.Expired != nil {
+		expiredField = strconv.FormatInt(shortLink.Expired.Unix(), 10)
+	}
 	if ctrl.rdb != nil {
 		ctx := c.Request.Context()
 		fields := []string{
@@ -164,12 +243,17 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 			"state", shortLink.State,
 			"password", shortLink.Password,
 			"account_no", fmt.Sprintf("%d", shortLink.AccountNo),
+			"expired", expiredField,
 		}
 		if err := hSetWithTTL(ctx, ctrl.rdb, cacheKey, fields, shortLinkCacheTTL); err != nil {
 			log.Printf("[Dispatch] set redirect cache for %s: %v", code, err)
 		}
 	}
 
+	if shortLink.Expired != nil && shortLink.Expired.Before(time.Now()) {
+		c.String(http.StatusGone, "short link is expired")
+		return
+	}
 	if shortLink.Del == 1 || shortLink.State == "LOCK" {
 		c.String(http.StatusForbidden, "short link is locked or deleted")
 		return
@@ -179,29 +263,45 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 		return
 	}
 
-	// Record visit log AFTER status checks pass — previously it was recorded
-	// before, causing PV/UV inflation for locked/inactive links.
-	ctrl.sendVisitLog(c, code, shortLink.AccountNo)
-
-	// Password check: redirect to preview page instead of target URL
+	// Password check: redirect to preview page instead of target URL.
+	// Done before logging so password-protected previews are not counted as
+	// redirect visits (consistent with the cache-hit path).
 	if shortLink.Password != "" {
 		c.Redirect(http.StatusFound, "/preview/"+code)
 		return
 	}
 
-	originalUrl := util.RemoveUrlPrefix(shortLink.OriginalUrl)
+	// Record visit log AFTER status/password checks pass.
+	ctrl.sendVisitLog(c, code, shortLink.AccountNo)
 
-	// AB Test routing: if an active AB test exists, redirect to the selected variant
+	originalUrl := util.RemoveUrlPrefix(shortLink.OriginalUrl)
+	ctrl.redirectWithAB(c, code, originalUrl)
+}
+
+// isExpiredUnix reports whether the unix-second timestamp string is in the past.
+func isExpiredUnix(v string) bool {
+	if v == "" {
+		return false
+	}
+	exp, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return false
+	}
+	return time.Now().Unix() > exp
+}
+
+// redirectWithAB applies an active AB test (if any) and issues the 302.
+// AB resolution runs on both cache-hit and cache-miss paths; the active test
+// lookup is cached in Redis by ABTestService so this stays cheap.
+func (ctrl *LinkApiController) redirectWithAB(c *gin.Context, code, originalUrl string) {
+	target := originalUrl
 	if ctrl.abTestService != nil {
 		ctx := c.Request.Context()
-		abURL, _ := ctrl.abTestService.GetVariantForDispatch(ctx, code, c.ClientIP(), c.GetHeader("User-Agent"))
-		if abURL != "" {
-			c.Redirect(http.StatusFound, util.RemoveUrlPrefix(abURL))
-			return
+		if abURL, _ := ctrl.abTestService.GetVariantForDispatch(ctx, code, c.ClientIP(), c.GetHeader("User-Agent")); abURL != "" {
+			target = util.RemoveUrlPrefix(abURL)
 		}
 	}
-
-	c.Redirect(http.StatusFound, originalUrl)
+	c.Redirect(http.StatusFound, target)
 }
 
 // hSetWithTTL writes a Redis hash and sets its expiry in a single atomic Lua
@@ -225,35 +325,44 @@ var setHashWithTTL = redis.NewScript(`
 	return 1
 `)
 
-// sendVisitLog sends visit log to Kafka asynchronously.
-// Matches Java's LogServiceImpl.recordShortLinkLog: ip, ts, event=SHORT_LINK_TYPE, bizId=code, data={user-agent, referer, accountNo}.
+// sendVisitLog enqueues a visit log to the bounded async queue.
+// A full queue drops the event instead of blocking the redirect response.
 func (ctrl *LinkApiController) sendVisitLog(c *gin.Context, code string, accountNo int64) {
-	if ctrl.kafka == nil {
+	if ctrl.kafka == nil || ctrl.visitCh == nil {
 		return
 	}
-	// Extract all needed fields from gin.Context BEFORE starting the goroutine.
-	// gin.Context is recycled via sync.Pool after the handler returns, so the
-	// goroutine must NOT reference c. WithoutCancel keeps trace/values from the
-	// request but detaches from its cancellation, so the log still lands after
-	// the 302 response is sent.
 	asyncCtx := context.WithoutCancel(c.Request.Context())
-	ip := c.ClientIP()
-	userAgent := c.GetHeader("User-Agent")
-	referer := c.GetHeader("Referer")
-	logRecord := model.LogRecord{
-		IP:    ip,
-		Ts:    util.GetCurrentTimestamp(),
-		Event: "SHORT_LINK_TYPE",
-		BizId: code,
-		Data: map[string]any{
-			"user-agent": userAgent,
-			"referer":    referer,
-			"accountNo":  accountNo,
-		},
+	item := visitLogItem{
+		ctx:       asyncCtx,
+		code:      code,
+		accountNo: accountNo,
+		ip:        c.ClientIP(),
+		userAgent: c.GetHeader("User-Agent"),
+		referer:   c.GetHeader("Referer"),
+		ts:        util.GetCurrentTimestamp(),
 	}
-	go func() {
-		if err := ctrl.kafka.PublishJSON(asyncCtx, code, logRecord); err != nil {
+	select {
+	case ctrl.visitCh <- item:
+	default:
+		telemetry.RecordVisitLogDropped()
+	}
+}
+
+func (ctrl *LinkApiController) visitWorker() {
+	for item := range ctrl.visitCh {
+		logRecord := model.LogRecord{
+			IP:    item.ip,
+			Ts:    item.ts,
+			Event: "SHORT_LINK_TYPE",
+			BizId: item.code,
+			Data: map[string]any{
+				"user-agent": item.userAgent,
+				"referer":    item.referer,
+				"accountNo":  item.accountNo,
+			},
+		}
+		if err := ctrl.kafka.PublishJSON(item.ctx, item.code, logRecord); err != nil {
 			log.Printf("[Kafka] publish visit log error: %v", err)
 		}
-	}()
+	}
 }

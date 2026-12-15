@@ -43,7 +43,16 @@ const (
 	// Format: oauth:state:{stateToken}
 	// Value: redirectTo URL, TTL: 10 minutes
 	OAUTH_STATE_KEY = "oauth:state:%s"
+
+	// CODE_LOCK_KEY is the Redis key for the short-link code creation lock.
+	// Format: lock:code:{code}
+	CODE_LOCK_KEY = "lock:code:%s"
 )
+
+// FormatCodeLockKey formats the short-link code creation lock key.
+func FormatCodeLockKey(code string) string {
+	return RedisKey(fmt.Sprintf(CODE_LOCK_KEY, code))
+}
 
 // FormatCheckCodeKey formats the verification code Redis key.
 func FormatCheckCodeKey(sendCodeType string, phone string) string {

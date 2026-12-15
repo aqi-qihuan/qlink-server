@@ -279,7 +279,10 @@ func TestGetDashboard_CodeFilter(t *testing.T) {
 		queryRow: func(q string, args ...any) driver.Row {
 			seenQueries = append(seenQueries, q)
 			seenArgs = append(seenArgs, args)
-			if contains(q, "count(DISTINCT ip)") || contains(q, "is_new=1") {
+			if contains(q, "is_new=1") {
+				return &fakeRow{row: []any{int64(3), int64(2), int64(1), int64(1)}}
+			}
+			if contains(q, "count(DISTINCT ip)") {
 				return &fakeRow{row: []any{int64(3), int64(2), int64(1)}}
 			}
 			return &fakeRow{row: []any{int64(0), int64(0), int64(0)}}
@@ -314,11 +317,11 @@ func TestGetDashboard_DefaultRangeAndAssembly(t *testing.T) {
 	conn := &fakeCHConn{
 		queryRow: func(q string, args ...any) driver.Row {
 			switch {
+			case contains(q, "is_new=1"):
+				return &fakeRow{row: []any{int64(50), int64(20), int64(5), int64(5)}}
 			case contains(q, "count(DISTINCT ip)"):
 				rangeArgs = args
 				return &fakeRow{row: []any{int64(500), int64(200), int64(33)}}
-			case contains(q, "is_new=1"):
-				return &fakeRow{row: []any{int64(50), int64(20), int64(5)}}
 			default:
 				return emptyRow()
 			}
@@ -377,6 +380,8 @@ func TestDailyTrendSQLCastsDateToString(t *testing.T) {
 	conn := &fakeCHConn{
 		queryRow: func(q string, args ...any) driver.Row {
 			switch {
+			case contains(q, "count(DISTINCT ip)") && contains(q, "is_new=1"):
+				return &fakeRow{row: []any{int64(1), int64(1), int64(1), int64(1)}}
 			case contains(q, "count(DISTINCT ip)"):
 				return &fakeRow{row: []any{int64(1), int64(1), int64(1)}}
 			case contains(q, "is_new=1"):

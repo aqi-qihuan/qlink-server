@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
+	"github.com/aqi/qlink-server/internal/common/constant"
 	"github.com/aqi/qlink-server/internal/common/response"
 	"github.com/aqi/qlink-server/internal/link/model"
 	"github.com/aqi/qlink-server/internal/link/repository"
@@ -13,6 +15,16 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
+
+const (
+	abActiveCacheTTL     = 60 * time.Second
+	abActiveMissCacheTTL = 30 * time.Second
+)
+
+type abDispatchCache struct {
+	Test     *model.ABTestDO         `json:"test"`
+	Variants []model.ABTestVariantDO `json:"variants"`
+}
 
 type ABTestService struct {
 	repo *repository.ABTestRepo
@@ -23,6 +35,23 @@ func NewABTestService(db *gorm.DB, rdb *redis.Client) *ABTestService {
 	return &ABTestService{
 		repo: repository.NewABTestRepo(db, rdb),
 		rdb:  rdb,
+	}
+}
+
+func (s *ABTestService) activeCacheKey(code string) string {
+	return constant.RedisKey("ab:active:" + code)
+}
+
+// invalidateActiveCache drops the dispatch cache for the short link and the
+// redirect cache so AB changes take effect on the very next request.
+func (s *ABTestService) invalidateActiveCache(code string) {
+	if code == "" {
+		return
+	}
+	ctx := context.Background()
+	if s.rdb != nil {
+		s.rdb.Del(ctx, s.activeCacheKey(code))
+		s.rdb.Del(ctx, constant.FormatShortLinkCacheKey(code))
 	}
 }
 
@@ -81,6 +110,7 @@ func (s *ABTestService) Create(req *request.CreateABTestRequest, accountNo int64
 		}
 	}
 
+	s.invalidateActiveCache(req.ShortLinkCode)
 	return response.BuildSuccessData(s.toVO(abTest))
 }
 
@@ -124,6 +154,7 @@ func (s *ABTestService) Update(id int64, req *request.UpdateABTestRequest) *resp
 	if err := s.repo.Update(t); err != nil {
 		return response.BuildError(err.Error())
 	}
+	s.invalidateActiveCache(t.ShortLinkCode)
 	return response.BuildSuccessData(s.toVO(t))
 }
 
@@ -156,6 +187,7 @@ func (s *ABTestService) Start(id int64, req *request.StartABTestRequest) *respon
 	if err := s.repo.Update(t); err != nil {
 		return response.BuildError(err.Error())
 	}
+	s.invalidateActiveCache(t.ShortLinkCode)
 	return response.BuildSuccessData(s.toVO(t))
 }
 
@@ -182,6 +214,7 @@ func (s *ABTestService) Stop(id int64, req *request.StopABTestRequest) *response
 	if err := s.repo.Update(t); err != nil {
 		return response.BuildError(err.Error())
 	}
+	s.invalidateActiveCache(t.ShortLinkCode)
 	return response.BuildSuccessData(s.toVO(t))
 }
 
@@ -200,6 +233,7 @@ func (s *ABTestService) Delete(id int64) *response.JsonData {
 	if err := s.repo.Delete(id); err != nil {
 		return response.BuildError(err.Error())
 	}
+	s.invalidateActiveCache(t.ShortLinkCode)
 	return response.BuildSuccess()
 }
 
@@ -305,13 +339,45 @@ func (s *ABTestService) Statistics(id int64) *response.JsonData {
 // GetVariantForDispatch resolves which variant to redirect to for the given short link.
 // Returns (targetURL, variantID, true) if AB test is active for this link, or ("", 0, false) otherwise.
 func (s *ABTestService) GetVariantForDispatch(ctx context.Context, shortLinkCode, userIP, userAgent string) (targetURL string, variantID int64) {
-	t, err := s.repo.FindActiveByShortLinkCode(shortLinkCode)
-	if err != nil || !t.IsRunning() {
-		return "", 0
+	var cached *abDispatchCache
+	if s.rdb != nil {
+		if raw, err := s.rdb.Get(ctx, s.activeCacheKey(shortLinkCode)).Result(); err == nil {
+			if raw == "none" {
+				return "", 0
+			}
+			var c abDispatchCache
+			if json.Unmarshal([]byte(raw), &c) == nil && c.Test != nil {
+				cached = &c
+			}
+		}
 	}
 
-	variants, err := s.repo.FindVariantsByABTestID(t.ID)
-	if err != nil || len(variants) == 0 {
+	var t *model.ABTestDO
+	var variants []model.ABTestVariantDO
+	if cached != nil {
+		t = cached.Test
+		variants = cached.Variants
+	} else {
+		tt, err := s.repo.FindActiveByShortLinkCode(shortLinkCode)
+		if err != nil || !tt.IsRunning() {
+			if s.rdb != nil {
+				s.rdb.Set(ctx, s.activeCacheKey(shortLinkCode), "none", abActiveMissCacheTTL)
+			}
+			return "", 0
+		}
+		vars, err := s.repo.FindVariantsByABTestID(tt.ID)
+		if err != nil || len(vars) == 0 {
+			return "", 0
+		}
+		t = tt
+		variants = vars
+		if s.rdb != nil {
+			if b, err := json.Marshal(abDispatchCache{Test: t, Variants: variants}); err == nil {
+				s.rdb.Set(ctx, s.activeCacheKey(shortLinkCode), string(b), abActiveCacheTTL)
+			}
+		}
+	}
+	if t == nil || !t.IsRunning() || len(variants) == 0 {
 		return "", 0
 	}
 

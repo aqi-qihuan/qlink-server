@@ -51,7 +51,7 @@ func (p *Pipeline) Start() {
 	jobs[0].stop = dwd.Stop
 
 	// DWM-Wide
-	dwmWide := NewDWMWideJob(p.cfg.KafkaBrokers, p.cfg.AmapAPIKey)
+	dwmWide := NewDWMWideJob(p.cfg.KafkaBrokers, p.cfg.AmapAPIKey, p.rdb)
 	jobs[1].run = dwmWide.Run
 	jobs[1].stop = dwmWide.Stop
 

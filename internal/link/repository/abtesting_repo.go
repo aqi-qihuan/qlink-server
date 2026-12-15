@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"time"
 
+	"github.com/aqi/qlink-server/internal/common/constant"
 	"github.com/aqi/qlink-server/internal/link/model"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
@@ -110,7 +111,7 @@ func (r *ABTestRepo) GetAssignedVariant(ctx context.Context, sessionID string) (
 	if r.rdb == nil {
 		return 0, redis.Nil
 	}
-	key := abTestSessionPrefix + sessionID
+	key := constant.RedisKey(abTestSessionPrefix + sessionID)
 	val, err := r.rdb.Get(ctx, key).Int64()
 	if err != nil {
 		return 0, err
@@ -123,7 +124,7 @@ func (r *ABTestRepo) AssignVariant(ctx context.Context, sessionID string, varian
 	if r.rdb == nil {
 		return nil
 	}
-	key := abTestSessionPrefix + sessionID
+	key := constant.RedisKey(abTestSessionPrefix + sessionID)
 	return r.rdb.Set(ctx, key, variantID, sessionTTL).Err()
 }
 
@@ -164,7 +165,7 @@ func (r *ABTestRepo) IncrementClickCount(ctx context.Context, abTestID, variantI
 	if r.rdb == nil {
 		return nil
 	}
-	key := fmt.Sprintf("%s%d:%d", abTestClickPrefix, abTestID, variantID)
+	key := constant.RedisKey(fmt.Sprintf("%s%d:%d", abTestClickPrefix, abTestID, variantID))
 	pipe := r.rdb.Pipeline()
 	pipe.Incr(ctx, key)
 	pipe.Expire(ctx, key, 7*24*time.Hour)

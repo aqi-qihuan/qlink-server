@@ -13,6 +13,9 @@ import (
 
 	useragent "github.com/mssola/user_agent"
 	"github.com/segmentio/kafka-go"
+
+	"github.com/aqi/qlink-server/internal/common/constant"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -28,10 +31,11 @@ type DWMWideJob struct {
 	writer     *kafka.Writer
 	httpClient *http.Client
 	amapKey    string
+	rdb        *redis.Client
 	cancel     context.CancelFunc
 }
 
-func NewDWMWideJob(brokers string, amapKey string) *DWMWideJob {
+func NewDWMWideJob(brokers string, amapKey string, rdb *redis.Client) *DWMWideJob {
 	reader := kafka.NewReader(kafka.ReaderConfig{
 		Brokers:     strings.Split(brokers, ","),
 		Topic:       dwmWideSourceTopic,
@@ -59,6 +63,7 @@ func NewDWMWideJob(brokers string, amapKey string) *DWMWideJob {
 		writer:     writer,
 		httpClient: client,
 		amapKey:    amapKey,
+		rdb:        rdb,
 	}
 }
 
@@ -274,18 +279,29 @@ func extractOSVersion(ua string) string {
 	return strings.TrimSpace(parts[1])
 }
 
-// lookupGeo calls Amap IP geolocation API.
+// lookupGeo resolves IP geolocation via Amap, cached in Redis for 24h.
+// Failures degrade to "-" so the pipeline is never blocked by the external API.
 func (j *DWMWideJob) lookupGeo(ctx context.Context, ip string) (province, city string) {
 	if j.amapKey == "" || ip == "" {
 		return "-", "-"
 	}
 
+	cacheKey := constant.RedisKey("streamer:geo:" + ip)
+	if j.rdb != nil {
+		if cached, err := j.rdb.Get(ctx, cacheKey).Result(); err == nil && cached != "" {
+			parts := strings.SplitN(cached, "|", 2)
+			if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+				return parts[0], parts[1]
+			}
+		}
+	}
+
 	apiURL := fmt.Sprintf(amapAPIURL, ip, j.amapKey)
 
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return "-", "-"
 	}
@@ -314,6 +330,10 @@ func (j *DWMWideJob) lookupGeo(ctx context.Context, ip string) (province, city s
 	}
 	if city == "" || city == "[]" {
 		city = "-"
+	}
+
+	if j.rdb != nil && (province != "-" || city != "-") {
+		_ = j.rdb.Set(ctx, cacheKey, province+"|"+city, 24*time.Hour).Err()
 	}
 
 	return province, city
