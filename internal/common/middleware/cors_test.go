@@ -1,0 +1,65 @@
+package middleware
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+)
+
+func TestCorsMiddleware_AllowlistOnly(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://good.example, https://two.example")
+
+	r := gin.New()
+	r.Use(CorsMiddleware())
+	r.GET("/x", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+
+	do := func(origin string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/x", nil)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	t.Run("allowed origin echoed without credentials", func(t *testing.T) {
+		w := do("https://good.example")
+		if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://good.example" {
+			t.Fatalf("ACAO = %q, want allowed origin", got)
+		}
+		if got := w.Header().Get("Access-Control-Allow-Credentials"); got != "" {
+			t.Fatalf("Access-Control-Allow-Credentials must not be set, got %q", got)
+		}
+		if got := w.Header().Get("Vary"); got != "Origin" {
+			t.Fatalf("Vary = %q, want Origin", got)
+		}
+	})
+
+	t.Run("disallowed origin gets no ACAO", func(t *testing.T) {
+		w := do("https://evil.example")
+		if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("ACAO = %q, want empty for disallowed origin", got)
+		}
+	})
+}
+
+func TestCorsMiddleware_DefaultDeny(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("CORS_ALLOWED_ORIGINS", "")
+
+	r := gin.New()
+	r.Use(CorsMiddleware())
+	r.GET("/x", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Origin", "https://anything.example")
+	r.ServeHTTP(w, req)
+	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("ACAO = %q, want empty when allowlist unset", got)
+	}
+}
