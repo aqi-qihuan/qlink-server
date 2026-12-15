@@ -183,7 +183,11 @@ func main() {
 	// Public endpoints (no login required)
 	r.POST("/api/account/v1/register", accountCtrl.Register)
 	r.POST("/api/account/v1/login", accountCtrl.Login)
-	r.POST("/api/account/v1/upload", accountCtrl.Upload)
+	// Avatar upload happens before registration (user has no account/token yet),
+	// so it cannot require login. Apply a dedicated per-IP quota to prevent abuse.
+	r.POST("/api/account/v1/upload",
+		middleware.RedisRateLimiterWithPrefix(rdb, "ratelimit:upload:", 10, 60*time.Second),
+		accountCtrl.Upload)
 	r.GET("/api/notify/v1/captcha", accountCtrl.Captcha(notifySvc))
 	r.POST("/api/notify/v1/send_code", accountCtrl.SendCode(notifySvc))
 	// Backward-compatible aliases (Java legacy paths)

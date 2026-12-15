@@ -132,6 +132,18 @@ func (ctrl *AccountController) Upload(c *gin.Context) {
 		response.JSON(c, response.BuildError("file size exceeds 5MB limit"))
 		return
 	}
+	// Reject empty files: a 0-byte upload would create a meaningless object
+	// and pollute storage with the well-known empty-file MD5 key.
+	if len(data) == 0 {
+		response.JSON(c, response.BuildError("file is empty"))
+		return
+	}
+	// Verify the actual image signature matches the declared extension.
+	// Without this, any file could be renamed to .png and stored as an image.
+	if !isImageContent(data, contentType) {
+		response.JSON(c, response.BuildError("file content does not match image type"))
+		return
+	}
 
 	// Generate unique object key
 	hash := fmt.Sprintf("%X", md5.Sum(data))

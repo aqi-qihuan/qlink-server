@@ -172,3 +172,39 @@ func RedisRateLimiter(rdb *redis.Client, maxReqs int, window time.Duration) gin.
 		c.Next()
 	}
 }
+
+// RedisRateLimiterWithPrefix is like RedisRateLimiter but namespaces the Redis
+// key so an endpoint can have its own quota instead of sharing the global
+// per-IP bucket (e.g. the public avatar upload endpoint).
+func RedisRateLimiterWithPrefix(rdb *redis.Client, keyPrefix string, maxReqs int, window time.Duration) gin.HandlerFunc {
+	ctx := context.Background()
+	script := redis.NewScript(`
+		local key = KEYS[1]
+		local max_reqs = tonumber(ARGV[1])
+		local window = tonumber(ARGV[2])
+		local now = tonumber(ARGV[3])
+		redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
+		if redis.call('ZCARD', key) < max_reqs then
+			redis.call('ZADD', key, now, now .. '-' .. math.random(100000))
+			redis.call('EXPIRE', key, math.ceil(window / 1000))
+			return 1
+		end
+		return 0
+	`)
+	return func(c *gin.Context) {
+		ip := c.ClientIP()
+		key := fmt.Sprintf("%s%s", keyPrefix, ip)
+		now := time.Now().UnixMilli()
+		result, err := script.Run(ctx, rdb, []string{key}, maxReqs, window.Milliseconds(), now).Int()
+		if err != nil {
+			c.Next() // fail open
+			return
+		}
+		if result == 0 {
+			c.JSON(http.StatusTooManyRequests, gin.H{"code": 500101, "msg": "rate limit exceeded"})
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
