@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"strings"
 
@@ -238,31 +237,10 @@ func (ctrl *AccountController) Update(c *gin.Context) {
 	// Best-effort cleanup of the replaced avatar object. Do not fail the API
 	// call if cleanup fails — the DB is already consistent.
 	if req.HeadImg != "" && oldHeadImg != "" && oldHeadImg != req.HeadImg {
-		if key := objectKeyFromURL(oldHeadImg); key != "" {
+		if key := storage.ObjectKeyFromURL(oldHeadImg); key != "" {
 			go func() { _ = ctrl.storage.Delete(key) }()
 		}
 	}
 
 	response.JSON(c, response.BuildSuccess())
-}
-
-// objectKeyFromURL extracts the storage object key from a public avatar URL.
-// Both path-style (/qlink-objects/<key>) and legacy (/aqicloud/<key>,
-// /<bucket>/<key>) formats are supported. Returns "" if the URL is not one of
-// our storage URLs, so we never delete an object from an unrelated host.
-func objectKeyFromURL(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
-	}
-	path := strings.Trim(u.Path, "/")
-	for _, prefix := range []string{"qlink-objects/", "aqicloud/", "aqicloud-link/", "qlink/"} {
-		if strings.HasPrefix(path, prefix) {
-			key := strings.TrimPrefix(path, prefix)
-			if key != "" && !strings.Contains(key, "..") {
-				return key
-			}
-		}
-	}
-	return ""
 }

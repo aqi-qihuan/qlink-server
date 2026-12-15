@@ -1,16 +1,24 @@
 package storage
 
 import (
+	"encoding/xml"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 )
+
+// ObjectInfo describes a stored object for cleanup scans.
+type ObjectInfo struct {
+	Key          string
+	LastModified time.Time
+}
 
 // Storage defines the interface for file storage backends.
 type Storage interface {
@@ -20,6 +28,9 @@ type Storage interface {
 	Delete(objectKey string) error
 	// GetURL returns the public URL for an object key.
 	GetURL(objectKey string) string
+	// ListObjects lists objects under a key prefix. Backends that do not
+	// support listing return an empty slice and nil error.
+	ListObjects(prefix string) ([]ObjectInfo, error)
 }
 
 // LocalStorage stores files on the local filesystem.
@@ -60,6 +71,11 @@ func (s *LocalStorage) Delete(objectKey string) error {
 
 func (s *LocalStorage) GetURL(objectKey string) string {
 	return strings.TrimRight(s.baseURL, "/") + "/" + strings.TrimLeft(objectKey, "/")
+}
+
+// ListObjects is not implemented for local storage (dev-only backend).
+func (s *LocalStorage) ListObjects(prefix string) ([]ObjectInfo, error) {
+	return nil, nil
 }
 
 // RustFSStorage stores files in a RustFS (S3-compatible) server using AWS
@@ -204,6 +220,79 @@ func (s *RustFSStorage) Delete(objectKey string) error {
 
 func (s *RustFSStorage) GetURL(objectKey string) string {
 	return strings.TrimRight(s.publicURL, "/") + "/" + strings.TrimLeft(objectKey, "/")
+}
+
+// listObjectsV2Result is the subset of the S3 ListObjectsV2 XML response we need.
+type listObjectsV2Result struct {
+	Contents []struct {
+		Key          string `xml:"Key"`
+		LastModified string `xml:"LastModified"`
+	} `xml:"Contents"`
+	IsTruncated           bool   `xml:"IsTruncated"`
+	NextContinuationToken string `xml:"NextContinuationToken"`
+}
+
+// ListObjects lists all objects under prefix using S3 ListObjectsV2 with
+// continuation-token pagination.
+func (s *RustFSStorage) ListObjects(prefix string) ([]ObjectInfo, error) {
+	var out []ObjectInfo
+	token := ""
+	for {
+		q := url.Values{}
+		q.Set("list-type", "2")
+		q.Set("prefix", prefix)
+		if token != "" {
+			q.Set("continuation-token", token)
+		}
+		req, err := newS3RequestWithQuery(http.MethodGet, s.endpoint, nil, s.bucket, s.accessKey, s.secretKey, q)
+		if err != nil {
+			return nil, fmt.Errorf("build list request: %w", err)
+		}
+		resp, err := s.client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("list objects: %w", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			return nil, fmt.Errorf("list objects: HTTP %d: %s", resp.StatusCode, string(body[:min(len(body), 200)]))
+		}
+		var result listObjectsV2Result
+		err = xml.NewDecoder(resp.Body).Decode(&result)
+		resp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("decode list response: %w", err)
+		}
+		for _, obj := range result.Contents {
+			t, _ := time.Parse(time.RFC3339, obj.LastModified)
+			out = append(out, ObjectInfo{Key: obj.Key, LastModified: t})
+		}
+		if !result.IsTruncated || result.NextContinuationToken == "" {
+			break
+		}
+		token = result.NextContinuationToken
+	}
+	return out, nil
+}
+
+// ObjectKeyFromURL extracts a storage object key from a public avatar URL.
+// Supports path-style proxy (/qlink-objects/<key>) and direct bucket URLs
+// (/<bucket>/<key>). Returns "" for unrelated URLs or traversal attempts.
+func ObjectKeyFromURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	path := strings.Trim(u.Path, "/")
+	for _, prefix := range []string{"qlink-objects/", "aqicloud/", "aqicloud-link/", "qlink/"} {
+		if strings.HasPrefix(path, prefix) {
+			key := strings.TrimPrefix(path, prefix)
+			if key != "" && !strings.Contains(key, "..") {
+				return key
+			}
+		}
+	}
+	return ""
 }
 
 // GenerateObjectKey creates a unique object key based on date and hash.

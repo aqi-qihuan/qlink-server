@@ -114,14 +114,14 @@ func main() {
 		log.Println("Traffic MQ listeners started")
 	}
 
-	// Scheduler (replaces XXL-JOB)
+	// Scheduler (replaces XXL-JOB). Tasks are registered below after all
+	// dependencies (including storage) are ready, then started once.
 	sched := scheduler.New()
 	sched.Register(&scheduler.Task{
 		Name:     "trafficExpiredHandler",
 		Interval: 1 * time.Hour,
 		Handler:  trafficSvc.DeleteExpireTraffic,
 	})
-	sched.Start()
 
 	// Service Registry (replaces Nacos)
 	reg := registry.New(30 * time.Second)
@@ -149,6 +149,19 @@ func main() {
 		store = storage.NewLocalStorage(localPath, localURL)
 		log.Printf("Using local storage: %s", localPath)
 	}
+
+	// Periodically clean up avatar objects that are no longer referenced by
+	// any account (e.g. upload then abandon registration). Only runs when the
+	// backend supports listing; max age avoids touching in-flight uploads.
+	if _, ok := store.(*storage.RustFSStorage); ok {
+		cleanupSvc := service.NewStorageCleanupService(db, store, 24*time.Hour)
+		sched.Register(&scheduler.Task{
+			Name:     "orphanAvatarCleanup",
+			Interval: 6 * time.Hour,
+			Handler:  cleanupSvc.CleanupOrphans,
+		})
+	}
+	sched.Start()
 
 	// Controllers
 	accountCtrl := controller.NewAccountController(accountSvc, store)
