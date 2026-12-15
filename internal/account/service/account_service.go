@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"strings"
 	"time"
 
@@ -161,9 +162,27 @@ func (s *AccountService) Detail(ctx context.Context, accountNo int64) (*accountm
 
 // Update partially updates account fields (head_img, username, mail).
 // Only non-empty fields in the request are applied.
-func (s *AccountService) Update(ctx context.Context, accountNo int64, req *request.AccountUpdateRequest) error {
+// Update applies non-empty fields and returns the previous head_img so the
+// caller can clean up the replaced avatar object in storage.
+func (s *AccountService) Update(ctx context.Context, accountNo int64, req *request.AccountUpdateRequest) (string, error) {
+	var old accountmodel.AccountDO
+	if err := s.db.Where("account_no = ?", accountNo).First(&old).Error; err != nil {
+		return "", fmt.Errorf("account not found")
+	}
+	oldHeadImg := old.HeadImg
+
 	updates := map[string]any{}
 	if req.HeadImg != "" {
+		// Validate avatar URL before persisting. A previous frontend bug wrote the
+		// literal string "[object Object]" into head_img; reject anything that is
+		// not a well-formed absolute http(s) URL.
+		if len(req.HeadImg) > 2048 {
+			return "", fmt.Errorf("invalid head_img: too long")
+		}
+		u, err := url.Parse(req.HeadImg)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return "", fmt.Errorf("invalid head_img: must be an http(s) URL")
+		}
 		updates["head_img"] = req.HeadImg
 	}
 	if req.Username != "" {
@@ -173,17 +192,17 @@ func (s *AccountService) Update(ctx context.Context, accountNo int64, req *reque
 		updates["mail"] = req.Mail
 	}
 	if len(updates) == 0 {
-		return nil
+		return "", nil
 	}
 
 	result := s.db.Model(&accountmodel.AccountDO{}).
 		Where("account_no = ?", accountNo).
 		Updates(updates)
 	if result.Error != nil {
-		return fmt.Errorf("update account failed: %w", result.Error)
+		return "", fmt.Errorf("update account failed: %w", result.Error)
 	}
 	if result.RowsAffected == 0 {
-		return fmt.Errorf("account not found")
+		return "", fmt.Errorf("account not found")
 	}
 
 	// Invalidate detail cache after successful update
@@ -192,7 +211,7 @@ func (s *AccountService) Update(ctx context.Context, accountNo int64, req *reque
 		s.rdb.Del(ctx, cacheKey)
 	}
 
-	return nil
+	return oldHeadImg, nil
 }
 
 // md5CryptHash encrypts a password with the given salt using MD5-crypt ($1$).

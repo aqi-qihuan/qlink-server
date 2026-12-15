@@ -149,7 +149,7 @@ func TestUpdate_PartialFields(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rdb.Set(t.Context(), "account:detail:666", `{"stale":true}`, 0).Err())
 
-	err = svc.Update(context.Background(), 666, &request.AccountUpdateRequest{Username: "new-name", Mail: ""})
+	_, err = svc.Update(context.Background(), 666, &request.AccountUpdateRequest{Username: "new-name", Mail: ""})
 	require.NoError(t, err)
 
 	var account accountmodel.AccountDO
@@ -170,14 +170,14 @@ func TestUpdate_EmptyRequest(t *testing.T) {
 	require.NoError(t, svc.db.Exec(
 		"INSERT INTO account (account_no, phone, pwd, secret, auth) VALUES (777, '13800007777', 'h', '$1$s$', 'DEFAULT')").Error)
 
-	err := svc.Update(context.Background(), 777, &request.AccountUpdateRequest{})
+	_, err := svc.Update(context.Background(), 777, &request.AccountUpdateRequest{})
 	require.NoError(t, err)
 }
 
 // TestUpdate_NotFound: updating a non-existent account errors out.
 func TestUpdate_NotFound(t *testing.T) {
 	svc, _ := newAccountSvc(t)
-	err := svc.Update(context.Background(), 999999, &request.AccountUpdateRequest{Username: "ghost"})
+	_, err := svc.Update(context.Background(), 999999, &request.AccountUpdateRequest{Username: "ghost"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
 }

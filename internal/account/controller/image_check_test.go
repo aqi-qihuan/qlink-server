@@ -32,3 +32,26 @@ func TestIsImageContent(t *testing.T) {
 		})
 	}
 }
+
+func TestObjectKeyFromURL(t *testing.T) {
+	cases := []struct {
+		name string
+		url  string
+		want string
+	}{
+		{"public proxy url", "https://aqi125.cn/qlink-objects/user/2026/12/15/ABC.png", "user/2026/12/15/ABC.png"},
+		{"direct bucket url", "http://host:9000/qlink/user/2026/12/15/ABC.png", "user/2026/12/15/ABC.png"},
+		{"legacy aqicloud", "http://host:9000/aqicloud/user/2026/12/15/ABC.png", "user/2026/12/15/ABC.png"},
+		{"unrelated host", "https://evil.com/qlink-objects/user/x.png", "user/x.png"},
+		{"no known prefix", "https://aqi125.cn/other/user/x.png", ""},
+		{"traversal", "https://aqi125.cn/qlink-objects/user/../secret.png", ""},
+		{"empty", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := objectKeyFromURL(tc.url); got != tc.want {
+				t.Fatalf("objectKeyFromURL(%q) = %q, want %q", tc.url, got, tc.want)
+			}
+		})
+	}
+}
