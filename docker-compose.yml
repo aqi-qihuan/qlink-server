@@ -118,6 +118,12 @@ services:
       - shop
       - ai
 
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8888/health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
   account:
     build:
       context: .
@@ -153,6 +159,12 @@ services:
       rustfs:
         condition: service_started
 
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8001/health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
   link:
     build:
       context: .
@@ -183,6 +195,12 @@ services:
       rabbitmq:
         condition: service_healthy
 
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8003/health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
   data:
     build:
       context: .
@@ -200,6 +218,12 @@ services:
     depends_on:
       - clickhouse
 
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8002/health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
   shop:
     build:
       context: .
@@ -237,6 +261,12 @@ services:
       rabbitmq:
         condition: service_healthy
 
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8005/health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
   ai:
     build:
       context: .
@@ -252,6 +282,12 @@ services:
       AI_BASE_URL: "${AI_BASE_URL:-http://localhost:11434/v1}"
       AI_MODEL: "qwen3.5:9b"
 
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8006/health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
   streamer:
     build:
       context: .
@@ -276,6 +312,12 @@ services:
       clickhouse:
         condition: service_started
 
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8007/health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 volumes:
   mysql_data:
   rustfs_data:
