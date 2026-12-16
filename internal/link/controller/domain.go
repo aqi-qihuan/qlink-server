@@ -32,7 +32,10 @@ func (ctrl *DomainController) List(c *gin.Context) {
 	// Filter by account_no to prevent cross-account data leakage.
 	// account_no = 0 represents system default domains available to all users.
 	// Previously returned all domains from all accounts.
-	if err := ctrl.db.Where("del = 0 AND (account_no = ? OR account_no = 0)", loginUser.AccountNo).Find(&domains).Error; err != nil {
+	// INACTIVE domains must not be offered in the create-link dropdown —
+	// selecting one would generate a short link that cannot resolve.
+	if err := ctrl.db.Where("del = 0 AND state = ? AND (account_no = ? OR account_no = 0)",
+		"ACTIVE", loginUser.AccountNo).Find(&domains).Error; err != nil {
 		response.JSON(c, response.BuildError("query failed"))
 		return
 	}
