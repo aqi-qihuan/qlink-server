@@ -98,6 +98,23 @@ func (ctrl *ShortLinkController) Add(c *gin.Context) {
 		}
 	}
 
+	// Resolve the domain selected in the UI to its actual host. short_link.domain /
+	// group_code_mapping.domain must carry the host (e.g. aqi125.cn), not the
+	// domainType: otherwise the frontend has to fall back to the admin origin
+	// (link.aqi125.cn) and the dropdown selection has no effect.
+	domainValue := ""
+	if req.DomainID > 0 {
+		var selected linkmodel.DomainDO
+		err := ctrl.dbs[0].Table("domain").
+			Where("id = ? AND del = 0 AND state = ? AND (account_no = ? OR account_no = 0)",
+				req.DomainID, "ACTIVE", loginUser.AccountNo).First(&selected).Error
+		if err != nil {
+			response.JSON(c, response.BuildError("domain not found"))
+			return
+		}
+		domainValue = strings.TrimSuffix(strings.TrimSpace(selected.Value), "/")
+	}
+
 	// Validate group exists
 	if req.GroupID > 0 {
 		groupDbIdx := sharding.RouteLinkGroup(loginUser.AccountNo)
@@ -151,7 +168,8 @@ func (ctrl *ShortLinkController) Add(c *gin.Context) {
 		"groupId":      req.GroupID,
 		"title":        req.Title,
 		"originalUrl":  req.OriginalUrl,
-		"domain":       req.DomainType,
+		"domain":       domainValue,
+		"domainType":   req.DomainType,
 		"code":         code,
 		"sign":         sign,
 		"expired":      req.Expired,
@@ -184,7 +202,7 @@ func (ctrl *ShortLinkController) Add(c *gin.Context) {
 	if ctrl.opLog != nil {
 		ctrl.opLog.Record(loginUser.AccountNo, "link:create", "short_link", code,
 			c.ClientIP(), c.GetHeader("User-Agent"),
-			map[string]any{"title": req.Title, "domain": req.DomainType})
+			map[string]any{"title": req.Title, "domain": domainValue})
 	}
 }
 

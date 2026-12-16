@@ -71,3 +71,24 @@ func TestErrorCodeCollisionSentinel(t *testing.T) {
 		t.Error("errCodeCollision has empty message")
 	}
 }
+
+// TestNormalizeShortDomain: only the host chosen in the UI may be persisted.
+// Legacy MQ payloads carried domainType in the domain field; those must not
+// become a short-link host like https://OFFICIAL/<code>.
+func TestNormalizeShortDomain(t *testing.T) {
+	cases := map[string]string{
+		"aqi125.cn":          "aqi125.cn",
+		" https://g1.fit/ ":  "g1.fit",
+		"http://devsq.cn":    "devsq.cn",
+		"OFFICIAL":           "",
+		"CUSTOM":             "",
+		"":                   "",
+		"https://bad.host/x": "",
+		"localhost":          "",
+	}
+	for in, want := range cases {
+		if got := normalizeShortDomain(in); got != want {
+			t.Errorf("normalizeShortDomain(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

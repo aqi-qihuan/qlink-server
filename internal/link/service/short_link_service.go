@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/aqi/qlink-server/internal/common/constant"
@@ -45,6 +46,19 @@ const maxAddCollisionRetries = 5
 // errCodeCollision signals that the current code is taken and the handler
 // should retry with a fresh one. It is an internal sentinel, not a user error.
 var errCodeCollision = errors.New("short link code collision")
+
+// normalizeShortDomain keeps only host-like values. Legacy MQ messages stored
+// the domainType ("OFFICIAL"/"CUSTOM") in the domain field; persisting those
+// would make the frontend build a broken URL like https://OFFICIAL/<code>.
+func normalizeShortDomain(v string) string {
+	h := strings.TrimSpace(v)
+	h = strings.TrimPrefix(strings.TrimPrefix(h, "https://"), "http://")
+	h = strings.Trim(h, "/")
+	if h == "" || strings.ContainsAny(h, "/ \t:") || !strings.Contains(h, ".") {
+		return ""
+	}
+	return h
+}
 
 // HandleAddShortLink processes add events from both link and mapping queues.
 // Collision retries are a bounded loop, never recursion — see P0-1.
@@ -153,7 +167,7 @@ func (s *ShortLinkService) handleAddCLink(addReq *request.ShortLinkAddRequest, c
 		Code:        code,
 		Title:       addReq.Title,
 		OriginalUrl: addReq.OriginalUrl,
-		Domain:      addReq.DomainType,
+		Domain:      normalizeShortDomain(addReq.Domain),
 		GroupID:     addReq.GroupID,
 		Expired:     parseExpired(addReq.Expired),
 		Sign:        sign,
@@ -212,7 +226,7 @@ func (s *ShortLinkService) handleAddMapping(addReq *request.ShortLinkAddRequest,
 		Code:        code,
 		Title:       addReq.Title,
 		OriginalUrl: addReq.OriginalUrl,
-		Domain:      addReq.DomainType,
+		Domain:      normalizeShortDomain(addReq.Domain),
 		GroupID:     addReq.GroupID,
 		Expired:     parseExpired(addReq.Expired),
 		Sign:        sign,
