@@ -47,9 +47,11 @@ const maxAddCollisionRetries = 5
 // should retry with a fresh one. It is an internal sentinel, not a user error.
 var errCodeCollision = errors.New("short link code collision")
 
-// normalizeShortDomain keeps only host-like values. Legacy MQ messages stored
-// the domainType ("OFFICIAL"/"CUSTOM") in the domain field; persisting those
-// would make the frontend build a broken URL like https://OFFICIAL/<code>.
+// normalizeShortDomain keeps only host-like values and stores a canonical
+// scheme-prefixed URL. Legacy MQ messages stored the domainType
+// ("OFFICIAL"/"CUSTOM") in the domain field; persisting those would make the
+// frontend build a broken URL like https://OFFICIAL/<code>. Keeping the scheme
+// also lets older cached frontend bundles treat the value as an explicit host.
 func normalizeShortDomain(v string) string {
 	h := strings.TrimSpace(v)
 	h = strings.TrimPrefix(strings.TrimPrefix(h, "https://"), "http://")
@@ -57,7 +59,7 @@ func normalizeShortDomain(v string) string {
 	if h == "" || strings.ContainsAny(h, "/ \t:") || !strings.Contains(h, ".") {
 		return ""
 	}
-	return h
+	return "https://" + h
 }
 
 // HandleAddShortLink processes add events from both link and mapping queues.
@@ -313,7 +315,9 @@ func (s *ShortLinkService) HandleUpdateShortLink(eventMessage *model.EventMessag
 			updates["title"] = updateReq.Title
 		}
 		if updateReq.Domain != "" {
-			updates["domain"] = updateReq.Domain
+			if d := normalizeShortDomain(updateReq.Domain); d != "" {
+				updates["domain"] = d
+			}
 		}
 		if updateReq.OriginalUrl != "" {
 			updates["original_url"] = updateReq.OriginalUrl
@@ -357,7 +361,9 @@ func (s *ShortLinkService) HandleUpdateShortLink(eventMessage *model.EventMessag
 			updates["title"] = updateReq.Title
 		}
 		if updateReq.Domain != "" {
-			updates["domain"] = updateReq.Domain
+			if d := normalizeShortDomain(updateReq.Domain); d != "" {
+				updates["domain"] = d
+			}
 		}
 		if updateReq.OriginalUrl != "" {
 			updates["original_url"] = updateReq.OriginalUrl

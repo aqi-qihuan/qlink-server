@@ -77,9 +77,9 @@ func TestErrorCodeCollisionSentinel(t *testing.T) {
 // become a short-link host like https://OFFICIAL/<code>.
 func TestNormalizeShortDomain(t *testing.T) {
 	cases := map[string]string{
-		"aqi125.cn":          "aqi125.cn",
-		" https://g1.fit/ ":  "g1.fit",
-		"http://devsq.cn":    "devsq.cn",
+		"aqi125.cn":          "https://aqi125.cn",
+		" https://g1.fit/ ":  "https://g1.fit",
+		"http://devsq.cn":    "https://devsq.cn",
 		"OFFICIAL":           "",
 		"CUSTOM":             "",
 		"":                   "",
