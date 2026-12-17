@@ -78,8 +78,8 @@ func main() {
 	// 配置连接池
 	for _, db := range dbs {
 		sqlDB, _ := db.DB()
-		sqlDB.SetMaxOpenConns(100)
-		sqlDB.SetMaxIdleConns(20)
+		sqlDB.SetMaxOpenConns(12)
+		sqlDB.SetMaxIdleConns(4)
 		sqlDB.SetConnMaxLifetime(5 * time.Minute)
 	}
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -158,18 +159,72 @@ func (s *VisitStatsService) Trend(ctx context.Context, accountNo int64, code, tr
 	return list, nil
 }
 
+// rangeClause narrows a stats query to an inclusive YYYYMMDD range. Empty
+// bounds keep the legacy behaviour (all history) for backward compatibility.
+func rangeClause(startTime, endTime string) string {
+	if startTime == "" || endTime == "" {
+		return ""
+	}
+	return ` AND toYYYYMMDD(start_time) BETWEEN toYYYYMMDD(parseDateTimeBestEffort($3)) AND toYYYYMMDD(parseDateTimeBestEffort($4))`
+}
+
+// Overview aggregates the dashboard charts in one server request. Queries run
+// concurrently against ClickHouse; each result defaults to an empty value.
+type OverviewVO struct {
+	Dashboard *vo.DashboardVO    `json:"dashboard"`
+	Trend     []vo.VisitTrendVO  `json:"trend"`
+	Region    []vo.RegionDayVO   `json:"region"`
+	Referer   []vo.RefererItemVO `json:"referer"`
+	Device    any                `json:"device"`
+}
+
+func (s *VisitStatsService) Overview(ctx context.Context, accountNo int64, code, startTime, endTime string) (*OverviewVO, error) {
+	out := &OverviewVO{
+		Trend:   make([]vo.VisitTrendVO, 0),
+		Region:  make([]vo.RegionDayVO, 0),
+		Referer: make([]vo.RefererItemVO, 0),
+	}
+	errs := make([]error, 5)
+	var wg sync.WaitGroup
+	wg.Add(5)
+	go func() {
+		defer wg.Done()
+		out.Dashboard, errs[0] = s.GetDashboard(ctx, accountNo, code, startTime, endTime)
+	}()
+	go func() { defer wg.Done(); out.Trend, errs[1] = s.Trend(ctx, accountNo, code, "day", startTime, endTime) }()
+	go func() { defer wg.Done(); out.Region, errs[2] = s.RegionDay(ctx, accountNo, code, startTime, endTime) }()
+	go func() {
+		defer wg.Done()
+		out.Referer, errs[3] = s.FrequentReferer(ctx, accountNo, code, startTime, endTime)
+	}()
+	go func() {
+		defer wg.Done()
+		out.Device, errs[4] = s.DeviceInfo(ctx, accountNo, code, "", startTime, endTime)
+	}()
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // FrequentIP returns top IPs by visit count.
 func (s *VisitStatsService) FrequentIP(ctx context.Context, accountNo int64, code string) ([]vo.FrequentItemVO, error) {
-	return s.frequentQuery(ctx, accountNo, code, "ip")
+	return s.frequentQuery(ctx, accountNo, code, "ip", "", "")
 }
 
 // FrequentReferer returns top referrers by visit count.
-func (s *VisitStatsService) FrequentReferer(ctx context.Context, accountNo int64, code string) ([]vo.RefererItemVO, error) {
+func (s *VisitStatsService) FrequentReferer(ctx context.Context, accountNo int64, code, startTime, endTime string) ([]vo.RefererItemVO, error) {
 	query := `SELECT referer, toInt64(sum(pv)) AS pv_count FROM visit_stats FINAL
-			 WHERE account_no = $1 AND code = $2
+			 WHERE account_no = $1 AND code = $2` + rangeClause(startTime, endTime) + `
 			 GROUP BY referer ORDER BY pv_count DESC LIMIT 10`
-
-	rows, err := s.conn.Query(ctx, query, accountNo, code)
+	args := []any{accountNo, code}
+	if startTime != "" && endTime != "" {
+		args = append(args, startTime, endTime)
+	}
+	rows, err := s.conn.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -186,13 +241,16 @@ func (s *VisitStatsService) FrequentReferer(ctx context.Context, accountNo int64
 	return list, nil
 }
 
-func (s *VisitStatsService) frequentQuery(ctx context.Context, accountNo int64, code, field string) ([]vo.FrequentItemVO, error) {
+func (s *VisitStatsService) frequentQuery(ctx context.Context, accountNo int64, code, field, startTime, endTime string) ([]vo.FrequentItemVO, error) {
 	query := fmt.Sprintf(
 		`SELECT %s, toInt64(sum(pv)) AS pv_count FROM visit_stats FINAL
-		 WHERE account_no = $1 AND code = $2
+		 WHERE account_no = $1 AND code = $2`+rangeClause(startTime, endTime)+`
 		 GROUP BY %s ORDER BY pv_count DESC LIMIT 10`, field, field)
-
-	rows, err := s.conn.Query(ctx, query, accountNo, code)
+	args := []any{accountNo, code}
+	if startTime != "" && endTime != "" {
+		args = append(args, startTime, endTime)
+	}
+	rows, err := s.conn.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -211,15 +269,15 @@ func (s *VisitStatsService) frequentQuery(ctx context.Context, accountNo int64, 
 
 // DeviceInfo returns device distribution. When field is empty, returns combined
 // {device:[], os:[]} response; otherwise returns a flat array for the given field.
-func (s *VisitStatsService) DeviceInfo(ctx context.Context, accountNo int64, code, field string) (any, error) {
+func (s *VisitStatsService) DeviceInfo(ctx context.Context, accountNo int64, code, field, startTime, endTime string) (any, error) {
 
 	if field == "" {
 		// Combined response: frontend expects {device: [{pvCount, deviceType}], os: [{pvCount, os}]}
-		deviceList, err := s.queryDeviceField(ctx, accountNo, code, "device_type")
+		deviceList, err := s.queryDeviceField(ctx, accountNo, code, "device_type", startTime, endTime)
 		if err != nil {
 			return nil, err
 		}
-		osList, err := s.queryDeviceField(ctx, accountNo, code, "os")
+		osList, err := s.queryDeviceField(ctx, accountNo, code, "os", startTime, endTime)
 		if err != nil {
 			return nil, err
 		}
@@ -249,16 +307,19 @@ func (s *VisitStatsService) DeviceInfo(ctx context.Context, accountNo int64, cod
 		return nil, fmt.Errorf("unsupported device field: %s", field)
 	}
 
-	return s.queryDeviceField(ctx, accountNo, code, groupCol)
+	return s.queryDeviceField(ctx, accountNo, code, groupCol, startTime, endTime)
 }
 
-func (s *VisitStatsService) queryDeviceField(ctx context.Context, accountNo int64, code, column string) ([]vo.DeviceInfoVO, error) {
+func (s *VisitStatsService) queryDeviceField(ctx context.Context, accountNo int64, code, column, startTime, endTime string) ([]vo.DeviceInfoVO, error) {
 	query := fmt.Sprintf(
 		`SELECT %s, toInt64(sum(pv)) AS pv_count FROM visit_stats FINAL
-		 WHERE account_no = $1 AND code = $2
+		 WHERE account_no = $1 AND code = $2`+rangeClause(startTime, endTime)+`
 		 GROUP BY %s ORDER BY pv_count DESC`, column, column)
-
-	rows, err := s.conn.Query(ctx, query, accountNo, code)
+	args := []any{accountNo, code}
+	if startTime != "" && endTime != "" {
+		args = append(args, startTime, endTime)
+	}
+	rows, err := s.conn.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

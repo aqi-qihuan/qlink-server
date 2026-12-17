@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -22,6 +23,50 @@ type RabbitMQ struct {
 	// closing is set by Close() so an intentional shutdown is not reported as
 	// a fatal connection loss (which would kill the process during stop).
 	closing atomic.Bool
+}
+
+const (
+	// Retry topology: failed deliveries are published to <queue>.retry with an
+	// increasing per-message TTL; the queue dead-letters them back to the
+	// original queue via the default exchange. After maxDeliveryRetries the
+	// message is moved to <queue>.dlq for inspection instead of being requeued.
+	maxDeliveryRetries = 3
+	retryHeader        = "x-qlink-retry"
+	retryQueueTTLMS    = 60000 // upper bound; per-message expiration is shorter
+)
+
+func retryBackoff(attempt int) time.Duration {
+	switch attempt {
+	case 1:
+		return 2 * time.Second
+	case 2:
+		return 10 * time.Second
+	default:
+		return 60 * time.Second
+	}
+}
+
+func deliveryRetryCount(headers amqp.Table) int {
+	if headers == nil {
+		return 0
+	}
+	switch v := headers[retryHeader].(type) {
+	case int32:
+		return int(v)
+	case int64:
+		return int(v)
+	case int:
+		return v
+	}
+	return 0
+}
+
+func copyHeaders(headers amqp.Table) amqp.Table {
+	out := amqp.Table{}
+	for k, v := range headers {
+		out[k] = v
+	}
+	return out
 }
 
 // NewRabbitMQ connects to RabbitMQ and returns a wrapper.
@@ -117,14 +162,15 @@ func (r *RabbitMQ) PublishJSON(exchange, routingKey string, body any) error {
 	})
 }
 
-// Consume starts consuming from a queue with panic recovery and retry limits.
-// Handler panics are recovered to prevent goroutine crashes.
-// Failed messages are requeued until they exceed the max retry duration (5min),
-// then dropped to prevent infinite requeue loops.
+// Consume starts consuming from a queue with panic recovery and bounded
+// retries via a TTL retry queue + DLX; exhausted messages go to a DLQ.
 // On connection loss, Fatal() fires — the owner must exit non-zero so the
 // supervisor restarts the process. This consumer goroutine exits when the
 // channel closes; it never silently stops the service while staying "healthy".
 func (r *RabbitMQ) Consume(queueName, consumerTag string, handler func([]byte) error) error {
+	if err := r.declareRetryTopology(queueName); err != nil {
+		return err
+	}
 	msgs, err := r.channel.Consume(queueName, consumerTag, false, false, false, false, nil)
 	if err != nil {
 		return fmt.Errorf("consume failed: %w", err)
@@ -143,29 +189,93 @@ func (r *RabbitMQ) Consume(queueName, consumerTag string, handler func([]byte) e
 	return nil
 }
 
-// handleMessage processes a single message with panic recovery and retry limits.
+// declareRetryTopology creates the per-consumer retry/DLQ queues. The retry
+// queue dead-letters back to the source queue, giving bounded backoff without
+// a tight Nack(requeue=true) loop.
+func (r *RabbitMQ) declareRetryTopology(queueName string) error {
+	retryArgs := amqp.Table{
+		"x-dead-letter-exchange":    "",
+		"x-dead-letter-routing-key": queueName,
+		"x-message-ttl":             int32(retryQueueTTLMS),
+	}
+	if _, err := r.channel.QueueDeclare(queueName+".retry", true, false, false, false, retryArgs); err != nil {
+		return fmt.Errorf("declare retry queue for %s: %w", queueName, err)
+	}
+	if _, err := r.channel.QueueDeclare(queueName+".dlq", true, false, false, false, nil); err != nil {
+		return fmt.Errorf("declare DLQ for %s: %w", queueName, err)
+	}
+	return nil
+}
+
+// publishRetry re-enqueues a failed delivery with a bounded backoff.
+func (r *RabbitMQ) publishRetry(source string, msg amqp.Delivery, headers amqp.Table, attempt int) error {
+	return r.channel.PublishWithContext(context.Background(), "", source+".retry", false, false, amqp.Publishing{
+		ContentType:  msg.ContentType,
+		DeliveryMode: amqp.Persistent,
+		Timestamp:    msg.Timestamp,
+		Headers:      headers,
+		Expiration:   strconv.FormatInt(retryBackoff(attempt).Milliseconds(), 10),
+		Body:         msg.Body,
+	})
+}
+
+// publishDead moves a poison delivery to the dead-letter queue.
+func (r *RabbitMQ) publishDead(source string, msg amqp.Delivery, attempt int, cause error) error {
+	headers := copyHeaders(msg.Headers)
+	headers[retryHeader] = int32(attempt)
+	if cause != nil {
+		errText := cause.Error()
+		if len(errText) > 500 {
+			errText = errText[:500]
+		}
+		headers["x-qlink-error"] = errText
+	}
+	return r.channel.PublishWithContext(context.Background(), "", source+".dlq", false, false, amqp.Publishing{
+		ContentType:  msg.ContentType,
+		DeliveryMode: amqp.Persistent,
+		Timestamp:    msg.Timestamp,
+		Headers:      headers,
+		Body:         msg.Body,
+	})
+}
+
+// handleMessage processes a single message with panic recovery and bounded
+// retries: handler errors move to a TTL retry queue, then to a DLQ. No message
+// is ever Nack(requeue=true)-looped in a tight loop.
 func (r *RabbitMQ) handleMessage(msg amqp.Delivery, queueName string, handler func([]byte) error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			log.Printf("[RabbitMQ] handler panic on %s: %v", queueName, rec)
-			msg.Nack(false, false) // drop poison message
+			_ = msg.Nack(false, false) // poison message: drop after logging
 		}
 	}()
 
 	if err := handler(msg.Body); err != nil {
-		// Limit retry duration: if the message is older than 5 minutes, drop it
-		// to prevent infinite requeue loops. Without a DLX, this is the simplest
-		// way to avoid poison messages consuming CPU and log space forever.
-		if !msg.Timestamp.IsZero() && time.Since(msg.Timestamp) > 5*time.Minute {
-			log.Printf("[RabbitMQ] message on %s older than 5min, dropping: %v", queueName, err)
-			msg.Nack(false, false)
-		} else {
-			log.Printf("[RabbitMQ] consume error on %s: %v", queueName, err)
-			msg.Nack(false, true) // requeue for retry
+		attempt := deliveryRetryCount(msg.Headers)
+		if attempt >= maxDeliveryRetries {
+			if pubErr := r.publishDead(queueName, msg, attempt, err); pubErr != nil {
+				log.Printf("[RabbitMQ] publish DLQ for %s failed: %v", queueName, pubErr)
+			}
+			log.Printf("[RabbitMQ] message on %s exhausted %d retries, moved to DLQ: %v", queueName, attempt, err)
+			_ = msg.Ack(false)
+			return
 		}
-	} else {
-		msg.Ack(false)
+		next := attempt + 1
+		headers := copyHeaders(msg.Headers)
+		headers[retryHeader] = int32(next)
+		if pubErr := r.publishRetry(queueName, msg, headers, next); pubErr != nil {
+			log.Printf("[RabbitMQ] publish retry for %s failed: %v", queueName, pubErr)
+			// Rare channel failure: fall back to a single requeue; connection
+			// monitor will restart the process if the channel is unusable.
+			_ = msg.Nack(false, true)
+			return
+		}
+		log.Printf("[RabbitMQ] message on %s retry %d/%d after %s: %v",
+			queueName, next, maxDeliveryRetries, retryBackoff(next), err)
+		_ = msg.Ack(false)
+		return
 	}
+	_ = msg.Ack(false)
 }
 
 // Close closes the channel and connection. It marks the wrapper as closing

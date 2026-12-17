@@ -139,6 +139,13 @@ func (s *ShortLinkService) handleAddCLink(addReq *request.ShortLinkAddRequest, c
 	var existing linkmodel.ShortLinkDO
 	err := s.dbs[dbIdx].Table(tableName).Where("code = ? AND del = 0", code).First(&existing).Error
 	if err == nil {
+		// Bounded MQ retries can redeliver an already-committed add event.
+		// Treat an identical row as success instead of generating a second
+		// versioned code (which would create a duplicate short link).
+		if existing.AccountNo == accountNo && existing.OriginalUrl == addReq.OriginalUrl {
+			s.confirmTraffic(accountNo, code)
+			return nil
+		}
 		return errCodeCollision
 	}
 	if err != gorm.ErrRecordNotFound {
@@ -181,6 +188,12 @@ func (s *ShortLinkService) handleAddCLink(addReq *request.ShortLinkAddRequest, c
 	if err := s.dbs[dbIdx].Table(tableName).Create(&shortLinkDO).Error; err != nil {
 		return fmt.Errorf("insert short_link: %w", err)
 	}
+	// Mark the traffic task FINISH only after the short link really exists;
+	// otherwise the delayed release message refunds the deduction. Retries
+	// hit the idempotent branch above and call this again until it succeeds.
+	if !s.confirmTraffic(accountNo, code) {
+		return fmt.Errorf("traffic confirm failed for account %d", accountNo)
+	}
 	// The create API returned the code before this async write completed. If a
 	// visitor hit the code in between, Dispatch cached a "not found" marker.
 	// Drop it now so the very next request resolves the link that now exists.
@@ -211,10 +224,14 @@ func (s *ShortLinkService) handleAddMapping(addReq *request.ShortLinkAddRequest,
 	tableName := sharding.GetTableName("group_code_mapping", fmt.Sprintf("%d", tableIdx))
 
 	var existing linkmodel.GroupCodeMappingDO
-	err := s.dbs[dbIdx].Table(tableName).
-		Where("code = ? AND account_no = ? AND del = 0 AND group_id = ?", code, accountNo, addReq.GroupID).
-		First(&existing).Error
+	// Check code globally: the table has a unique key on code, so a row owned
+	// by another account/group must be a collision, not an insert error.
+	err := s.dbs[dbIdx].Table(tableName).Where("code = ? AND del = 0", code).First(&existing).Error
 	if err == nil {
+		if existing.AccountNo == accountNo && existing.GroupID == addReq.GroupID &&
+			existing.OriginalUrl == addReq.OriginalUrl {
+			return nil // idempotent redelivery
+		}
 		return errCodeCollision
 	}
 	if err != gorm.ErrRecordNotFound {
@@ -443,6 +460,43 @@ func (s *ShortLinkService) reduceTraffic(accountNo int64, bizId string) bool {
 		Code int `json:"code"`
 	}
 	json.NewDecoder(resp.Body).Decode(&result)
+	return result.Code == 0
+}
+
+// confirmTraffic tells the account service to mark the traffic task FINISH
+// after the link has been persisted. Best-effort with MQ retry: a failure
+// returns false so the event is retried (the add handler is idempotent).
+func (s *ShortLinkService) confirmTraffic(accountNo int64, bizID string) bool {
+	if s.accountAddr == "" || bizID == "" {
+		return true
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"accountNo": accountNo,
+		"bizId":     bizID,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", s.accountAddr+"/api/traffic/v1/confirm", bytes.NewReader(payload))
+	if err != nil {
+		log.Printf("[RPC] traffic confirm request error: %v", err)
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("rpc-token", s.rpcToken)
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		log.Printf("[RPC] traffic confirm call error: %v", err)
+		return false
+	}
+	defer resp.Body.Close()
+	var result struct {
+		Code int `json:"code"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		log.Printf("[RPC] traffic confirm decode error: %v", err)
+		return false
+	}
 	return result.Code == 0
 }
 

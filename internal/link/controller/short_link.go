@@ -225,12 +225,12 @@ func (ctrl *ShortLinkController) Page(c *gin.Context) {
 		req.Size = 20
 	}
 
-	dbIdx, tableIdx := sharding.RouteGroupCodeMapping(loginUser.AccountNo, req.GroupID)
+	dbIdx, tableIdx := sharding.RouteGroupCodeMapping(loginUser.AccountNo, int64(req.GroupID))
 	tableName := sharding.GetTableName("group_code_mapping", fmt.Sprintf("%d", tableIdx))
 
 	var total int64
 	if err := ctrl.dbs[dbIdx].Table(tableName).
-		Where("account_no = ? AND group_id = ? AND del = 0", loginUser.AccountNo, req.GroupID).
+		Where("account_no = ? AND group_id = ? AND del = 0", loginUser.AccountNo, int64(req.GroupID)).
 		Count(&total).Error; err != nil {
 		response.JSON(c, response.BuildError("query failed"))
 		return
@@ -239,7 +239,7 @@ func (ctrl *ShortLinkController) Page(c *gin.Context) {
 	var list []linkmodel.GroupCodeMappingDO
 	offset := (req.Page - 1) * req.Size
 	if err := ctrl.dbs[dbIdx].Table(tableName).
-		Where("account_no = ? AND group_id = ? AND del = 0", loginUser.AccountNo, req.GroupID).
+		Where("account_no = ? AND group_id = ? AND del = 0", loginUser.AccountNo, int64(req.GroupID)).
 		Order("gmt_create DESC").
 		Offset(offset).Limit(req.Size).
 		Find(&list).Error; err != nil {

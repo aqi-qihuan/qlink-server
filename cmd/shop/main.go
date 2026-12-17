@@ -57,6 +57,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("connect shop db failed: %v", err)
 	}
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(10)
+		sqlDB.SetMaxIdleConns(4)
+	}
 
 	// Redis
 	rdb := redis.NewClient(&redis.Options{

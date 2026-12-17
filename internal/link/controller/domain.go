@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"strings"
+
 	"github.com/aqi/qlink-server/internal/common/enums"
 	"github.com/aqi/qlink-server/internal/common/interceptor"
 	"github.com/aqi/qlink-server/internal/common/response"
@@ -11,6 +13,35 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
+
+// normalizeDomainValue trims/lowercases a domain host value (no scheme/path).
+func normalizeDomainValue(v string) string {
+	v = strings.ToLower(strings.TrimSpace(v))
+	v = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(v, "https://"), "http://"), "/")
+	return v
+}
+
+// isValidDomainValue accepts plain hostnames like aqi125.cn (no scheme/port/path).
+func isValidDomainValue(v string) bool {
+	if v == "" || len(v) > 253 || strings.ContainsAny(v, " /:?&#@") {
+		return false
+	}
+	labels := strings.Split(v, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, l := range labels {
+		if l == "" || len(l) > 63 || strings.HasPrefix(l, "-") || strings.HasSuffix(l, "-") {
+			return false
+		}
+		for _, r := range l {
+			if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 type DomainController struct {
 	db    *gorm.DB
@@ -65,10 +96,34 @@ func (ctrl *DomainController) Create(c *gin.Context) {
 		return
 	}
 
+	domainType := strings.ToUpper(strings.TrimSpace(req.DomainType))
+	if domainType == "" {
+		domainType = "CUSTOM"
+	}
+	// Only system (account_no=0) data may be OFFICIAL; regular users can only
+	// bind CUSTOM domains, otherwise they could masquerade as official hosts.
+	if domainType != "CUSTOM" {
+		response.JSON(c, response.BuildError("only CUSTOM domains can be created"))
+		return
+	}
+	value := normalizeDomainValue(req.Value)
+	if !isValidDomainValue(value) {
+		response.JSON(c, response.BuildError("invalid domain value"))
+		return
+	}
+	var dup int64
+	if err := ctrl.db.Model(&model.DomainDO{}).Where("value = ? AND del = 0", value).Count(&dup).Error; err != nil {
+		response.JSON(c, response.BuildError("query failed"))
+		return
+	}
+	if dup > 0 {
+		response.JSON(c, response.BuildError("domain already exists"))
+		return
+	}
 	d := model.DomainDO{
 		AccountNo:  loginUser.AccountNo,
-		DomainType: req.DomainType,
-		Value:      req.Value,
+		DomainType: domainType,
+		Value:      value,
 		State:      "ACTIVE",
 	}
 	if err := ctrl.db.Create(&d).Error; err != nil {
@@ -99,17 +154,37 @@ func (ctrl *DomainController) Update(c *gin.Context) {
 
 	updates := map[string]any{}
 	if req.DomainType != "" {
-		updates["domain_type"] = req.DomainType
+		if strings.ToUpper(strings.TrimSpace(req.DomainType)) != "CUSTOM" {
+			response.JSON(c, response.BuildError("only CUSTOM domains can be updated"))
+			return
+		}
+		updates["domain_type"] = "CUSTOM"
 	}
 	if req.Value != "" {
-		updates["value"] = req.Value
+		value := normalizeDomainValue(req.Value)
+		if !isValidDomainValue(value) {
+			response.JSON(c, response.BuildError("invalid domain value"))
+			return
+		}
+		var dup int64
+		if err := ctrl.db.Model(&model.DomainDO{}).
+			Where("value = ? AND id <> ? AND del = 0", value, req.ID).Count(&dup).Error; err != nil {
+			response.JSON(c, response.BuildError("query failed"))
+			return
+		}
+		if dup > 0 {
+			response.JSON(c, response.BuildError("domain already exists"))
+			return
+		}
+		updates["value"] = value
 	}
 	if len(updates) == 0 {
 		response.JSON(c, response.BuildError("nothing to update"))
 		return
 	}
 
-	result := ctrl.db.Model(&model.DomainDO{}).Where("id = ? AND del = 0", req.ID).Updates(updates)
+	result := ctrl.db.Model(&model.DomainDO{}).
+		Where("id = ? AND del = 0 AND account_no = ?", req.ID, loginUser.AccountNo).Updates(updates)
 	if result.RowsAffected == 0 {
 		response.JSON(c, response.BuildError("domain not found"))
 		return
@@ -134,7 +209,8 @@ func (ctrl *DomainController) Delete(c *gin.Context) {
 		return
 	}
 
-	result := ctrl.db.Model(&model.DomainDO{}).Where("id = ? AND del = 0", req.ID).Update("del", 1)
+	result := ctrl.db.Model(&model.DomainDO{}).
+		Where("id = ? AND del = 0 AND account_no = ?", req.ID, loginUser.AccountNo).Update("del", 1)
 	if result.RowsAffected == 0 {
 		response.JSON(c, response.BuildError("domain not found"))
 		return
@@ -163,7 +239,8 @@ func (ctrl *DomainController) Status(c *gin.Context) {
 		return
 	}
 
-	result := ctrl.db.Model(&model.DomainDO{}).Where("id = ? AND del = 0", req.ID).Update("state", req.State)
+	result := ctrl.db.Model(&model.DomainDO{}).
+		Where("id = ? AND del = 0 AND account_no = ?", req.ID, loginUser.AccountNo).Update("state", req.State)
 	if result.RowsAffected == 0 {
 		response.JSON(c, response.BuildError("domain not found"))
 		return

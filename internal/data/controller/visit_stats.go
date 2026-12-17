@@ -125,7 +125,7 @@ func (ctrl *VisitStatsController) FrequentReferer(c *gin.Context) {
 		return
 	}
 
-	result, err := ctrl.svc.FrequentReferer(c.Request.Context(), loginUser.AccountNo, req.Code)
+	result, err := ctrl.svc.FrequentReferer(c.Request.Context(), loginUser.AccountNo, req.Code, req.StartTime, req.EndTime)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return
@@ -146,7 +146,28 @@ func (ctrl *VisitStatsController) DeviceInfo(c *gin.Context) {
 		return
 	}
 
-	result, err := ctrl.svc.DeviceInfo(c.Request.Context(), loginUser.AccountNo, req.Code, req.Field)
+	result, err := ctrl.svc.DeviceInfo(c.Request.Context(), loginUser.AccountNo, req.Code, req.Field, req.StartTime, req.EndTime)
+	if err != nil {
+		response.JSON(c, response.BuildError(err.Error()))
+		return
+	}
+	response.JSON(c, response.BuildSuccessData(result))
+}
+
+// Overview handles POST /api/visit_stats/v1/overview — one request for all
+// dashboard charts on a selected date range.
+func (ctrl *VisitStatsController) Overview(c *gin.Context) {
+	loginUser := interceptor.GetLoginUser(c)
+	if loginUser == nil {
+		response.JSON(c, response.BuildResult(enums.ACCOUNT_UNLOGIN))
+		return
+	}
+	var req request.OverviewRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.JSON(c, response.BuildError("invalid request body"))
+		return
+	}
+	result, err := ctrl.svc.Overview(c.Request.Context(), loginUser.AccountNo, req.Code, req.StartTime, req.EndTime)
 	if err != nil {
 		response.JSON(c, response.BuildError(err.Error()))
 		return

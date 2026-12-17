@@ -62,6 +62,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("connect account db failed: %v", err)
 	}
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(15) // budget with MySQL max_connections=200
+		sqlDB.SetMaxIdleConns(5)
+	}
 
 	// Traffic tables (traffic_0, traffic_1) are in the same aqicloud_account database
 	// Sharding is done at the application layer by table name
@@ -209,7 +213,8 @@ func main() {
 	// Backward-compatible aliases (Java legacy paths)
 	r.GET("/api/account/v1/captcha", accountCtrl.Captcha(notifySvc))
 	r.POST("/api/account/v1/send_code", accountCtrl.SendCode(notifySvc))
-	r.POST("/api/traffic/v1/reduce", middleware.RpcTokenMiddleware(rpcToken), trafficCtrl.Reduce) // RPC internal
+	r.POST("/api/traffic/v1/reduce", middleware.RpcTokenMiddleware(rpcToken), trafficCtrl.Reduce)   // RPC internal
+	r.POST("/api/traffic/v1/confirm", middleware.RpcTokenMiddleware(rpcToken), trafficCtrl.Confirm) // RPC internal
 
 	// Protected endpoints (login required)
 	auth := r.Group("")

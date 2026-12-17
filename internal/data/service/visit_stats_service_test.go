@@ -204,7 +204,7 @@ func TestDeviceInfo_UnsupportedField(t *testing.T) {
 	}}
 	svc := NewVisitStatsService(conn, nil)
 
-	_, err := svc.DeviceInfo(context.Background(), 1, "c1", "gpu")
+	_, err := svc.DeviceInfo(context.Background(), 1, "c1", "gpu", "", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported device field")
 }
@@ -230,7 +230,7 @@ func TestDeviceInfo_Combined(t *testing.T) {
 	}
 	svc := NewVisitStatsService(conn, nil)
 
-	res, err := svc.DeviceInfo(context.Background(), 1, "c1", "")
+	res, err := svc.DeviceInfo(context.Background(), 1, "c1", "", "", "")
 	require.NoError(t, err)
 
 	combined, ok := res.(*vo.DeviceInfoResponseVO)

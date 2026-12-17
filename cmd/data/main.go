@@ -52,7 +52,7 @@ func main() {
 		},
 		Protocol:        clickhouse.HTTP,
 		DialTimeout:     10 * time.Second,
-		MaxOpenConns:    20,
+		MaxOpenConns:    15,
 		MaxIdleConns:    5,
 		ConnMaxLifetime: time.Hour,
 	})
@@ -103,6 +103,7 @@ func main() {
 			stats.Any("/frequent_ip", statsCtrl.FrequentIP)
 			stats.Any("/frequent_referer", statsCtrl.FrequentReferer)
 			stats.Any("/device_info", statsCtrl.DeviceInfo)
+			stats.Any("/overview", statsCtrl.Overview)
 			stats.Any("/dashboard", statsCtrl.Dashboard)
 			stats.Any("/analysis", statsCtrl.Analysis)
 			stats.Any("/export", statsCtrl.ExportCSV)

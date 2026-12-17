@@ -40,6 +40,24 @@ func (ctrl *TrafficController) Reduce(c *gin.Context) {
 	response.JSON(c, response.BuildSuccess())
 }
 
+// Confirm handles POST /api/traffic/v1/confirm (RPC internal).
+func (ctrl *TrafficController) Confirm(c *gin.Context) {
+	var req request.UseTrafficRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.JSON(c, response.BuildError("invalid request body"))
+		return
+	}
+	if req.AccountNo == 0 || req.BizID == "" {
+		response.JSON(c, response.BuildError("accountNo and bizId are required"))
+		return
+	}
+	if err := ctrl.svc.Confirm(&req); err != nil {
+		response.JSON(c, response.BuildError(err.Error()))
+		return
+	}
+	response.JSON(c, response.BuildSuccess())
+}
+
 // Page handles GET /api/traffic/v1/page.
 func (ctrl *TrafficController) Page(c *gin.Context) {
 	loginUser := interceptor.GetLoginUser(c)

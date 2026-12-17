@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -57,6 +58,24 @@ func (s *TrafficService) Reduce(req *request.UseTrafficRequest) error {
 	tableName := getTrafficTableName(accountNo)
 	db := s.dbs[dbIdx]
 	ctx := context.Background()
+
+	// 0. Idempotency: the link service retries the same MQ event with the same
+	// bizId (short link code). Once a traffic task exists, the deduction has
+	// already happened — do not deduct a second time.
+	var existing accountmodel.TrafficTaskDO
+	if err := db.Where("biz_id = ?", req.BizID).First(&existing).Error; err == nil {
+		if existing.AccountNo != accountNo {
+			return fmt.Errorf("traffic task bizId belongs to another account")
+		}
+		if existing.LockState == string(enums.TASK_LOCK) || existing.LockState == string(enums.TASK_FINISH) {
+			return nil
+		}
+		// A previously canceled (refunded) task must not silently reuse its
+		// unique bizId for a new deduction.
+		return fmt.Errorf("traffic task for bizId already canceled")
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("query traffic task failed: %w", err)
+	}
 
 	// 1. Get all active traffic packs for this account
 	var packs []accountmodel.TrafficDO
@@ -354,6 +373,33 @@ func (s *TrafficService) handleFreeInit(eventMsg *model.EventMessage) error {
 		return err
 	}
 	log.Printf("[MQ] created free traffic pack for account %d, outTradeNo=%s", accountNo, traffic.OutTradeNo)
+	return nil
+}
+
+// Confirm marks a traffic task FINISH once the short link has actually been
+// created, preventing the delayed release message from refunding a successful
+// deduction. Idempotent: already-FINISH rows are a no-op.
+func (s *TrafficService) Confirm(req *request.UseTrafficRequest) error {
+	accountNo := req.AccountNo
+	if accountNo == 0 || req.BizID == "" {
+		return fmt.Errorf("accountNo and bizId are required")
+	}
+	db := s.dbs[getTrafficDBIndex(accountNo)]
+	var task accountmodel.TrafficTaskDO
+	if err := db.Where("biz_id = ? AND account_no = ?", req.BizID, accountNo).First(&task).Error; err != nil {
+		return fmt.Errorf("traffic task not found: %w", err)
+	}
+	if task.LockState == string(enums.TASK_CANCEL) {
+		// The delayed rollback already refunded it; avoid a retry loop while
+		// keeping the audit trail. This should be rare (confirm >60s late).
+		log.Printf("[RPC] traffic task %s already canceled, skip confirm", req.BizID)
+		return nil
+	}
+	if err := db.Model(&accountmodel.TrafficTaskDO{}).
+		Where("id = ? AND lock_state = ?", task.ID, string(enums.TASK_LOCK)).
+		Update("lock_state", string(enums.TASK_FINISH)).Error; err != nil {
+		return fmt.Errorf("confirm traffic task failed: %w", err)
+	}
 	return nil
 }
 

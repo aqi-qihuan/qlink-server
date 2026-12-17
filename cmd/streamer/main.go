@@ -57,6 +57,23 @@ func main() {
 	}
 	log.Println("[OK] Redis connected")
 
+	// High-volume ephemeral keys (visitor/UV/geo) go to a dedicated LRU Redis
+	// so they cannot evict quota/lock keys from the main Redis.
+	cacheAddr := getEnv("CACHE_REDIS_ADDR", "")
+	cachePwd := getEnv("CACHE_REDIS_PWD", redisPwd)
+	cacheRdb := rdb
+	if cacheAddr != "" {
+		cacheRdb = redis.NewClient(&redis.Options{
+			Addr:     cacheAddr,
+			Password: cachePwd,
+			DB:       redisDB,
+		})
+		if err := cacheRdb.Ping(ctx).Err(); err != nil {
+			log.Fatalf("[FATAL] cache Redis connect failed: %v", err)
+		}
+		log.Printf("[OK] cache Redis connected: %s", cacheAddr)
+	}
+
 	// ClickHouse client
 	chConn, err := clickhouse.Open(&clickhouse.Options{
 		Addr: []string{clickhouseAddr},
@@ -70,7 +87,7 @@ func main() {
 		},
 		Protocol:        clickhouse.HTTP,
 		DialTimeout:     5 * time.Second,
-		MaxOpenConns:    20,
+		MaxOpenConns:    15,
 		MaxIdleConns:    5,
 		ConnMaxLifetime: time.Hour,
 	})
@@ -88,7 +105,7 @@ func main() {
 	}
 
 	// Start all 4 pipeline stages
-	pipeline := streamer.NewPipeline(cfg, rdb, chConn)
+	pipeline := streamer.NewPipeline(cfg, rdb, cacheRdb, chConn)
 	pipeline.Start()
 
 	// streamer 无业务 HTTP 端口，单独暴露 8007 供 Prometheus 抓取。

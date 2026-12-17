@@ -27,6 +27,13 @@ func (f *FlexInt) UnmarshalJSON(data []byte) error {
 	return fmt.Errorf("FlexInt: cannot unmarshal %s", string(data))
 }
 
+// OverviewRequest is the body for the combined dashboard query.
+type OverviewRequest struct {
+	Code      string `json:"code"`
+	StartTime string `json:"startTime"`
+	EndTime   string `json:"endTime"`
+}
+
 // VisitRecordPageRequest is the body for POST /api/visit_stats/v1/page_record.
 type VisitRecordPageRequest struct {
 	Code string  `json:"code"`

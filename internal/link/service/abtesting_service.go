@@ -115,25 +115,36 @@ func (s *ABTestService) Create(req *request.CreateABTestRequest, accountNo int64
 }
 
 // Get returns AB test details with variants.
-func (s *ABTestService) Get(id int64) *response.JsonData {
+// findOwned loads an AB test and verifies it belongs to accountNo so callers
+// cannot read/modify other users' tests by guessing IDs.
+func (s *ABTestService) findOwned(id, accountNo int64) (*model.ABTestDO, *response.JsonData) {
 	t, err := s.repo.FindByID(id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return response.BuildError("AB test not found")
+			return nil, response.BuildError("AB test not found")
 		}
-		return response.BuildError(err.Error())
+		return nil, response.BuildError(err.Error())
+	}
+	if t.AccountNo != accountNo {
+		// Same message as a missing record: do not leak that the ID exists.
+		return nil, response.BuildError("AB test not found")
+	}
+	return t, nil
+}
+
+func (s *ABTestService) Get(id, accountNo int64) *response.JsonData {
+	t, errResp := s.findOwned(id, accountNo)
+	if errResp != nil {
+		return errResp
 	}
 	return response.BuildSuccessData(s.toVO(t))
 }
 
 // Update updates AB test metadata.
-func (s *ABTestService) Update(id int64, req *request.UpdateABTestRequest) *response.JsonData {
-	t, err := s.repo.FindByID(id)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return response.BuildError("AB test not found")
-		}
-		return response.BuildError(err.Error())
+func (s *ABTestService) Update(id int64, accountNo int64, req *request.UpdateABTestRequest) *response.JsonData {
+	t, errResp := s.findOwned(id, accountNo)
+	if errResp != nil {
+		return errResp
 	}
 
 	if req.Name != "" {
@@ -159,13 +170,10 @@ func (s *ABTestService) Update(id int64, req *request.UpdateABTestRequest) *resp
 }
 
 // Start starts a draft AB test.
-func (s *ABTestService) Start(id int64, req *request.StartABTestRequest) *response.JsonData {
-	t, err := s.repo.FindByID(id)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return response.BuildError("AB test not found")
-		}
-		return response.BuildError(err.Error())
+func (s *ABTestService) Start(id int64, accountNo int64, req *request.StartABTestRequest) *response.JsonData {
+	t, errResp := s.findOwned(id, accountNo)
+	if errResp != nil {
+		return errResp
 	}
 	if t.Status != "draft" {
 		return response.BuildError("only draft AB tests can be started")
@@ -192,13 +200,10 @@ func (s *ABTestService) Start(id int64, req *request.StartABTestRequest) *respon
 }
 
 // Stop stops a running AB test.
-func (s *ABTestService) Stop(id int64, req *request.StopABTestRequest) *response.JsonData {
-	t, err := s.repo.FindByID(id)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return response.BuildError("AB test not found")
-		}
-		return response.BuildError(err.Error())
+func (s *ABTestService) Stop(id int64, accountNo int64, req *request.StopABTestRequest) *response.JsonData {
+	t, errResp := s.findOwned(id, accountNo)
+	if errResp != nil {
+		return errResp
 	}
 	if t.Status != "running" {
 		return response.BuildError("only running AB tests can be stopped")
@@ -219,13 +224,10 @@ func (s *ABTestService) Stop(id int64, req *request.StopABTestRequest) *response
 }
 
 // Delete soft-deletes an AB test (draft only).
-func (s *ABTestService) Delete(id int64) *response.JsonData {
-	t, err := s.repo.FindByID(id)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return response.BuildError("AB test not found")
-		}
-		return response.BuildError(err.Error())
+func (s *ABTestService) Delete(id int64, accountNo int64) *response.JsonData {
+	t, errResp := s.findOwned(id, accountNo)
+	if errResp != nil {
+		return errResp
 	}
 	if t.Status != "draft" {
 		return response.BuildError("only draft AB tests can be deleted")
@@ -267,13 +269,10 @@ func (s *ABTestService) List(req *request.ABTestListRequest, accountNo int64) *r
 }
 
 // Statistics returns click statistics for an AB test.
-func (s *ABTestService) Statistics(id int64) *response.JsonData {
-	t, err := s.repo.FindByID(id)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return response.BuildError("AB test not found")
-		}
-		return response.BuildError(err.Error())
+func (s *ABTestService) Statistics(id int64, accountNo int64) *response.JsonData {
+	t, errResp := s.findOwned(id, accountNo)
+	if errResp != nil {
+		return errResp
 	}
 
 	variants, _ := s.repo.FindAllVariantsByABTestID(t.ID)

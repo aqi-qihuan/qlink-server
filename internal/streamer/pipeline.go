@@ -19,15 +19,19 @@ type Config struct {
 
 // Pipeline orchestrates all 4 streaming stages.
 type Pipeline struct {
-	cfg    *Config
-	rdb    *redis.Client
-	chConn clickhouse.Conn
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	cfg      *Config
+	rdb      *redis.Client // critical/main Redis (reserved for non-evictable data)
+	cacheRdb *redis.Client // high-volume ephemeral visitor/UV/geo keys (LRU Redis)
+	chConn   clickhouse.Conn
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
 }
 
-func NewPipeline(cfg *Config, rdb *redis.Client, chConn clickhouse.Conn) *Pipeline {
-	return &Pipeline{cfg: cfg, rdb: rdb, chConn: chConn}
+func NewPipeline(cfg *Config, rdb, cacheRdb *redis.Client, chConn clickhouse.Conn) *Pipeline {
+	if cacheRdb == nil {
+		cacheRdb = rdb
+	}
+	return &Pipeline{cfg: cfg, rdb: rdb, cacheRdb: cacheRdb, chConn: chConn}
 }
 
 func (p *Pipeline) Start() {
@@ -46,17 +50,17 @@ func (p *Pipeline) Start() {
 	}
 
 	// DWD
-	dwd := NewDWDJob(p.cfg.KafkaBrokers, p.rdb)
+	dwd := NewDWDJob(p.cfg.KafkaBrokers, p.cacheRdb)
 	jobs[0].run = dwd.Run
 	jobs[0].stop = dwd.Stop
 
 	// DWM-Wide
-	dwmWide := NewDWMWideJob(p.cfg.KafkaBrokers, p.cfg.AmapAPIKey, p.rdb)
+	dwmWide := NewDWMWideJob(p.cfg.KafkaBrokers, p.cfg.AmapAPIKey, p.cacheRdb)
 	jobs[1].run = dwmWide.Run
 	jobs[1].stop = dwmWide.Stop
 
 	// DWM-UV
-	dwmUV := NewDWMUVJob(p.cfg.KafkaBrokers, p.rdb)
+	dwmUV := NewDWMUVJob(p.cfg.KafkaBrokers, p.cacheRdb)
 	jobs[2].run = dwmUV.Run
 	jobs[2].stop = dwmUV.Stop
 
