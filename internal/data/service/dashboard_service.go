@@ -352,7 +352,7 @@ func (s *VisitStatsService) GetGeo(ctx context.Context, accountNo int64, code, s
 	}
 	defer rows.Close()
 
-	var list []vo.GeoVO
+	list := make([]vo.GeoVO, 0)
 	for rows.Next() {
 		var g vo.GeoVO
 		if err := rows.Scan(&g.Name, &g.Value); err != nil {

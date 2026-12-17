@@ -44,7 +44,7 @@ func (s *VisitStatsService) PageRecord(ctx context.Context, accountNo int64, cod
 	}
 	defer rows.Close()
 
-	var list []vo.VisitRecordVO
+	list := make([]vo.VisitRecordVO, 0)
 	for rows.Next() {
 		var r vo.VisitRecordVO
 		var startTime time.Time
@@ -84,7 +84,7 @@ func (s *VisitStatsService) RegionDay(ctx context.Context, accountNo int64, code
 	}
 	defer rows.Close()
 
-	var list []vo.RegionDayVO
+	list := make([]vo.RegionDayVO, 0)
 	for rows.Next() {
 		var r vo.RegionDayVO
 		if err := rows.Scan(&r.Province, &r.City, &r.PVCount, &r.UVCount, &r.IPCount); err != nil {
@@ -147,7 +147,7 @@ func (s *VisitStatsService) Trend(ctx context.Context, accountNo int64, code, tr
 	}
 	defer rows.Close()
 
-	var list []vo.VisitTrendVO
+	list := make([]vo.VisitTrendVO, 0)
 	for rows.Next() {
 		var r vo.VisitTrendVO
 		if err := rows.Scan(&r.DateTimeStr, &r.NewUVCount, &r.UVCount, &r.PVCount, &r.IPCount); err != nil {
@@ -175,7 +175,7 @@ func (s *VisitStatsService) FrequentReferer(ctx context.Context, accountNo int64
 	}
 	defer rows.Close()
 
-	var list []vo.RefererItemVO
+	list := make([]vo.RefererItemVO, 0)
 	for rows.Next() {
 		var r vo.RefererItemVO
 		if err := rows.Scan(&r.Referer, &r.PVCount); err != nil {
@@ -198,7 +198,7 @@ func (s *VisitStatsService) frequentQuery(ctx context.Context, accountNo int64, 
 	}
 	defer rows.Close()
 
-	var list []vo.FrequentItemVO
+	list := make([]vo.FrequentItemVO, 0)
 	for rows.Next() {
 		var r vo.FrequentItemVO
 		if err := rows.Scan(&r.Name, &r.PVCount); err != nil {
@@ -264,7 +264,7 @@ func (s *VisitStatsService) queryDeviceField(ctx context.Context, accountNo int6
 	}
 	defer rows.Close()
 
-	var list []vo.DeviceInfoVO
+	list := make([]vo.DeviceInfoVO, 0)
 	for rows.Next() {
 		var r vo.DeviceInfoVO
 		if err := rows.Scan(&r.Name, &r.PVCount); err != nil {
