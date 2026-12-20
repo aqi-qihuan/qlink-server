@@ -184,9 +184,125 @@ curl -sI https://link.aqi125.cn/ | grep -iE 'x-frame|x-content|referrer|strict-t
 
 ---
 
-## 6. 运维手册
+## 6. 上云容量与落地建议（合并自上云评估）
 
-### 6.1 常用命令
+```
+Internet → HTTPS/CDN → gateway:8888 → account/link/data/shop/ai
+                                      ↓
+              MySQL(3分库+account+shop) / Redis / RabbitMQ / Kafka / ClickHouse / RustFS
+                                      ↑
+                                  streamer（Kafka→ClickHouse ETL）
+```
+- 仅 80/443 对外；8888 经反代；3306/6379/5672/9092/8123/9000 全部内网。
+- 静态前端托管 Nginx/CDN，不进应用容器。
+
+| 角色 | 规格 | 说明 |
+|---|---|---|
+| 应用+中间件同机起步 | 8C16G / 100G SSD / 10Mbps | 压测峰值应用内存约 68MiB，16G 主要给 MySQL/CH/Kafka |
+| 应用服务 | 192M（streamer 512M） | Compose `mem_limit` / K8s limits |
+| MySQL | 4C8G（或托管 2C4G 起步） | 5 个 schema，定期备份 |
+| ClickHouse | 4C8G + 独立盘 | 按日分区，180 天 TTL |
+| 对象存储 | 100G 起步 | RustFS/S3 |
+
+| 方案 | 月成本粗估 | 适用 |
+|---|---:|---|
+| 单机自建 8C16G | 1000～1800 元 | 验证期/小流量，单点 |
+| 应用单机 + 托管 MySQL/Redis | 2000～3200 元 | 推荐过渡，降低数据层运维 |
+| K8s + 全托管中间件 | 5000 元起 | 多副本/弹性，复杂度高 |
+
+上云前风险：生产凭据必须替换开发值；中间件端口不得公网暴露；上传已切 RustFS（不可退回 local）；OTel Collector 未部署（当前 `OTEL_SDK_DISABLED=true`）；ClickHouse 排序键存量表需重建回灌；Kafka 单节点 KRaft 副本因子 1；进程内 registry 仅适合单副本；构建机固定 Node 26.14.0 并补 `go test -race`。
+
+落地步骤：准备 VPC/证书/凭据 → Compose 容器化验收（复用 E2E）→ 导入 DDL 与 CH 新表、配置备份 → 静态前端上 CDN、后端 7 服务上 Compose/systemd、接监控 → 10% 灰度观察 302/MQ/CH/错误码 → 放量并保留回滚入口。
+
+验收：7 服务 `/health` 200；E2E 39 passed / 7 skipped / 0 failed；302 成功率 ≥99.9%；MQ 无持续积压；中间件端口公网不可达；无 OTel 导出错误；告警与备份/回滚演练通过。
+
+---
+
+## 7. 关键约束与历史故障经验（合并自问题清单与部署记录）
+
+### 7.1 不可回退约束
+
+- **接口兼容**：前端经 Nginx 前缀 `/account-server`、`/link-server`、`/data-server`、`/shop-server`、`/ai-server` 访问；token 仅放 header；响应统一 `{code,data,msg}`；18 位雪花 ID 由 `FlexInt64` 兼容字符串/数字。
+- **分片固定**：`short_link` 按短码首字符选库、末字符选表；分片列表硬编码，无法在线扩分片；短码格式已固化。
+- **数据安全**：MySQL 变更只走 `sql/` 增量脚本；不 DROP 现有 `aqicloud_*` 数据；共享 Redis 禁止 FLUSH/删除非 `qlink:` 前缀 key。
+- **已修复能力不可回退**：RustFS 头像链路（`RUSTFS_*`、`/qlink-objects` 公网代理、bucket policy 仅 `user/*` 匿名读、魔数/空文件校验、上传限流、孤儿清理、默认头像）已上线并验证。
+- **部署约束**：单台 4C/3.7GiB + Swap，共享 aurora 中间件；禁止重启 `aurora-mysql` / `aurora-redis`，否则打断 aurora 与 aipan-llm。
+
+### 7.2 服务器复用评估结论
+
+- 方案对比：全量新建独立栈（❌ 内存撑不住）、**复用中间件 + 独立 qlink compose/网络/账号/前缀（✅ 已采用）**、全部复用包括应用（❌ 编排强耦合，禁止）。
+- 内存预算：现有三套容器约 1.1GiB；qlink 7 服务预留约 512MiB；完整新建栈需 +640MiB～1GiB，会触发 Swap，不可行。
+- 风险应对：专用 MySQL 账号最小权限、RabbitMQ 独立 vhost、Kafka 独立 consumer group、Redis 前缀、CH 独立容器、所有应用容器设 memory limit。
+
+### 7.3 历史故障与处置经验
+
+| 事件 | 根因 | 处置 / 当前状态 |
+|---|---|---|
+| 服务器重启后四套项目连锁重启 | MySQL 8.4 移除 `character-set-connection` 变量 | aurora compose mysql command 显式加 `--character-set-server=utf8mb4 --collation-server=utf8mb4_bin`；已恢复 |
+| 域名经反代 502，直连正常 | qlink-frontend nginx 缓存旧 gateway IP，容器重启后 IP 漂移 | proxy_pass 使用固定 `172.21.0.1:8888`；配置只读挂载，需重建容器而非 reload |
+| 域名下拉"暂无数据" | 种子域名 `account_no=NULL` 不满足可见条件 | 改为 `account_no=0`；新增 `link.aqi125.cn`；当前默认 `aqi125.cn` |
+| 列表短链为相对路径、二维码 `http:///code` | `domain` 存了 domainType 而非真实域名 | 后端存 `https://host`，前端按配置域名拼绝对 URL，二维码编码完整 URL |
+| 统计弹窗全 0 | Kafka 埋点 `accountNo` 为字符串，streamer 断言 `float64` 失败写入 0；`DashboardRequest` 缺 Code | 埋点改 number、streamer 兼容解析、Dashboard 按 code 过滤；已修复 |
+| 12-11 记录中"线上部署未完成" | 当时远程命令通道异常 | 后续已完成部署与验证，本文当前状态为准 |
+
+---
+
+## 8. 20 项全链路修复清单（合并自修复进度表，已去重）
+
+| # | 级别 | 项目 | 状态 |
+|---:|---|---|---|
+| 1 | P0 | RPC 接口鉴权 | 完成 |
+| 2 | P0 | 密码预览泄露目标 URL | 完成 |
+| 3 | P0 | 批量删除未删 `short_link` | 完成 |
+| 4 | P0 | 状态切换/编辑契约统一 | 完成 |
+| 5 | P0 | 过期校验与回收 | 完成 |
+| 6 | P0 | AB 测试缓存命中路径生效 | 完成 |
+| 7 | P0 | MQ 不可用时写接口报错 | 完成 |
+| 8 | P1 | 索引缺失 + Summary 缓存 | 完成 |
+| 9 | P1 | Redis key 命名空间 | 完成 |
+| 10 | P1 | 登录/验密限流 | 完成 |
+| 11 | P1 | URL 安全检测 SSRF | 完成 |
+| 12 | P1 | 缓存击穿/goroutine 膨胀 | 完成 |
+| 13 | P1 | CORS/token/口令强度 | 完成 |
+| 14 | P1 | 可观测性缺口 | 完成 |
+| 15 | P1 | HA/双表对账/Batch.Status 缓存 | 部分完成（单机约束，见第 9 节） |
+| 16 | P2 | streamer 地理查询缓存 | 完成 |
+| 17 | P2 | ClickHouse FINAL/TTL | 完成 |
+| 18 | P2 | 前端组件/请求/状态/首屏 | 完成 |
+| 19 | P2 | 支付回调验签/死代码/短码校验 | 完成 |
+| 20 | P2 | 多 IP 性能基线重做 | 完成 |
+
+本轮追加的 IDOR、MQ DLX、流量幂等、ClickHouse 日志治理、overview、Redis 拆分、前端修复与 Go 1.27.5 升级见第 4 节。
+
+---
+
+## 9. 未来架构与 HA 设计（设计稿，未实施；合并自中间件编排方案）
+
+| 组件 | 生产目标 | RTO/RPO |
+|---|---|---|
+| MySQL | 1 主 1 从半同步或托管 HA | <5min / <1s |
+| Redis | 3 哨兵或 3 主 3 从 | <30s / <1s |
+| RabbitMQ | 3 节点 quorum queue | <1min / 消息不丢 |
+| Kafka | 3 broker，RF=3，min.insync.replicas=2 | <1min / 0 |
+| ClickHouse | 2 副本 1 分片 | <5min / 取决于复制延迟 |
+| RustFS | 4 节点纠删码或托管 S3 | <5min |
+| OTel Collector / Gateway | DaemonSet+2 副本 / 3 副本+HPA | <30s / 无状态 |
+
+配置分层：L1 镜像内置、L2 环境无关默认、L3 环境差异 overlay、L4 密钥（ExternalSecret，不进 Git）、L5 运行时临时值。密钥 90 天轮换、双凭据并存 24h、审计 180 天。
+
+监控告警：MySQL 主从延迟>30s/连接>80%/磁盘>80%；Redis 命中率<90%/内存>80%/延迟>10ms；RabbitMQ 积压>10000 且 5min 不降；Kafka lag>10000 或 URP>0；CH P95>2s/parts 翻倍；Gateway 5xx>1%/P99>1s；全局 10min 重启≥3 次或 PVC>85%。日志统一 JSON，必含 `ts/level/service/trace_id/msg`，敏感字段采集侧脱敏。
+
+发布流程：Git/变更单 → overlay/values → PR 评审 → CI（gofmt/vet/test、typecheck/e2e、镜像与密钥扫描）→ ArgoCD test → 审批 → 灰度 → 全量 → 验收记录。升级按存储→消息→缓存→网关→应用顺序，一次只升一个中间件；回滚保留最近 2 个可回滚版本。
+
+路线图：P0 镜像与清单统一 → P1 编排与密钥 → P2 观测补齐 → P3 HA 与备份 → P4 升级回滚规范。验收：三环境同镜像 digest、无明文密钥、一键部署+E2E、HA 演练、三支柱可用、升级/回滚<30min。
+
+> 当前仍为单机单实例，上述 HA/GitOps 为后续目标，不代表已上线。
+
+---
+
+## 10. 运维手册
+
+### 10.1 常用命令
 
 ```bash
 # 服务状态与重启
@@ -209,14 +325,14 @@ docker exec qlink-clickhouse clickhouse-client --user default --password "$CH_PW
   --query "select count() from visit_stats.visit_stats"
 ```
 
-### 6.2 回滚资产
+### 10.2 回滚资产
 
 - 二进制：`/opt/qlink/hardening2/*.bak-go1274`、`*.bak-mqfix-20261217` 等。
 - 配置：`/opt/qlink/.env.rustfsmig.bak*`、`/opt/qlink/nginx/default.conf.bak-headers-20261217`、`/opt/qlink/docker-compose.hardening2.yml.bak-redisfix-20261217`、`/opt/qlink/clickhouse/memory.xml.bak-logfix-20261217`。
 - 前端：保留最近的 `web-dist.bak-20261216-mobile`；当前入口由 `no-cache` 保证及时切换。
 - **不删除** MySQL 数据、RabbitMQ vhost、Redis `qlink:` key 或 ClickHouse 数据卷。
 
-### 6.3 变更纪律
+### 10.3 变更纪律
 
 - 代码与配置改动先备份、再滚动重启单服务，逐项验证 health。
 - 数据库 DDL 只追加、不 DROP；迁移先 `-check` 预览，再 `-baseline`/执行。
@@ -225,15 +341,17 @@ docker exec qlink-clickhouse clickhouse-client --user default --password "$CH_PW
 
 ---
 
-## 7. 文档归档索引
+## 11. 文档合并记录
 
-| 归档文件 | 摘要 |
+以下 6 份历史文档已合并进本文并删除归档副本，避免重复维护：
+
+| 原文档 | 合并去向 |
 |---|---|
-| `qlink-cloud-readiness-2026-12-11.md` | 前后端联调结论与上云资源/风险/成本评估 |
-| `qlink-fullchain-analysis-issues-2026-12-15.md` | 全链路问题清单（P0/P1/P2 定义与证据） |
-| `qlink-fullchain-analysis-fix-status-2026-12-15.md` | 20 项问题修复状态与多 IP 压测明细 |
-| `qlink-guangzhou-lighthouse-reuse-assessment-2026-12-11.md` | 广州服务器复用评估（只读盘点、方案 B） |
-| `qlink-lighthouse-deployment-2026-12-11.md` | 首次部署记录、隔离设计、历史故障与恢复 |
-| `qlink-middleware-orchestration-design-2026-12-11.md` | 中间件容器化/HA/GitOps 设计稿（未实施） |
+| `qlink-cloud-readiness-2026-12-11.md` | 第 6 节（上云容量与落地建议） |
+| `qlink-fullchain-analysis-issues-2026-12-15.md` | 第 7.1 节（关键约束） |
+| `qlink-fullchain-analysis-fix-status-2026-12-15.md` | 第 8 节（20 项修复清单）与第 5.3 节（性能基线） |
+| `qlink-guangzhou-lighthouse-reuse-assessment-2026-12-11.md` | 第 7.2 节（服务器复用评估） |
+| `qlink-lighthouse-deployment-2026-12-11.md` | 第 2 节（部署配置）与第 7.3 节（历史故障经验） |
+| `qlink-middleware-orchestration-design-2026-12-11.md` | 第 9 节（未来架构与 HA 设计） |
 
-> 归档文档仅作历史追溯；与本文冲突时以本文为准。
+> 本文为唯一有效项目文档；历史状态以本文"当前状态"为准。
