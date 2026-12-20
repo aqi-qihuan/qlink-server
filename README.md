@@ -1,14 +1,29 @@
 # qlink-server
 
-短链 link 系统的 Go 实现，替换原 Java 9 个宿主服务单元，复用现有 `link-stack` 的 14 个中间件/APM 容器。
+短链 link 系统的 Go 实现（7 个长运行服务 + `initschema` 一次性 CLI）。
 
-## 当前状态（2026-11-09）
+## 当前状态（2026-12-20）
 
-- 目标运行形态：**宿主 systemd 二进制**，由 `deployments/dev/resources/go-stack.sh` 管理。
-- 容器编排唯一入口仍是 `aqicloud-short-link/deployments/dev/stack/stack.yml`，14 容器全保留、全 healthy。
-- Go 侧 7 个长运行服务：`gateway / account / link / data / shop / streamer / ai`，其中 `ai` 默认不启用（本机无 Ollama LLM）。
-- 可观测性：标准 OTel SDK → OTLP/HTTP → 现有 SkyWalking OAP（12800）；每个服务暴露 `/metrics`。
-- CI：本地三层门禁（pre-commit / pre-push / systemd timer），不依赖 GitHub Actions。
+- **Go 1.27.5**（`go.mod` 与 `Dockerfile` 已对齐）；`go test ./...` 全通过。
+- 生产运行在广州 Lighthouse `lhins-8w1w37al`：Docker Compose 独立项目 `qlink` + 独立网络 `qlink-net`，复用 aurora 的 MySQL/Redis/RabbitMQ/Kafka/RustFS，独立 ClickHouse。
+- 线上入口：<https://link.aqi125.cn>、<https://aqi125.cn>；备案号 豫ICP备2021007034号-1。
+- 7 个服务：`gateway(8888) / account(8001) / data(8002) / link(8003) / shop(8005) / ai(8006) / streamer(8007)`；全部 `/health` 200。
+- 生产总览、架构、安全加固、运维与回滚：**[docs/CURRENT_STATE.md](docs/CURRENT_STATE.md)**。
+- 下方 `go-stack.sh` / systemd / Java 切换章节为**本地开发与回滚入口**，不代表当前生产形态。
+
+## 生产部署速查
+
+```bash
+# 服务状态 / 单服务重启
+docker compose -p qlink -f /opt/qlink/docker-compose.hardening2.yml ps
+docker compose -p qlink -f /opt/qlink/docker-compose.hardening2.yml restart qlink-link
+
+# 健康与版本
+for p in 8001 8002 8003 8005 8006 8888; do curl -fsS http://127.0.0.1:$p/health; done
+curl -sI https://link.aqi125.cn/ | grep -iE 'x-frame|x-content|referrer|strict-transport'
+```
+
+生产关键约束：MySQL `max_connections=200`；主 Redis `noeviction/128MB` 与缓存 Redis `allkeys-lru/64MB` 分离；RabbitMQ 每队列有 `.retry` + `.dlq`；ClickHouse 系统日志表已关闭；短链域名统一 `https://aqi125.cn`。
 
 ## 目录结构
 
@@ -39,8 +54,9 @@ bash deployments/dev/resources/go-stack.sh build
 |---|---|
 | `JWT_SECRET` | account/link/data/shop 启动强校验，必须非默认；用环境变量，不入库 |
 | `MYSQL_HOST/PORT` | 现有 `shortlink-mysql`，宿主 `127.0.0.1:3307` |
-| `REDIS_HOST/PORT/PWD` | 现有 `shortlink-redis` |
-| `RABBITMQ_URL` | 现有 `shortlink-rabbitmq`，vhost `dev` |
+| `REDIS_HOST/PORT/PWD` | 现有 `shortlink-redis`；生产为主 Redis（配额/锁/验证码/跳转缓存） |
+| `CACHE_REDIS_ADDR/PWD` | 生产独立缓存 Redis（streamer visitor/UV/geo），未配置时回退主 Redis |
+| `RABBITMQ_URL` | 现有 `shortlink-rabbitmq`，vhost `dev`；生产 vhost `qlink` |
 | `KAFKA_BROKERS` | 现有 `shortlink-kafka`，宿主 `127.0.0.1:9092` |
 | `CLICKHOUSE_ADDR/DB` | `127.0.0.1:8123` / `visit_stats`（Go 版新库） |
 | `RUSTFS_ENDPOINT/BUCKET` | `127.0.0.1:9010` / `aqicloud-link` |
@@ -146,6 +162,7 @@ bash ~/Projects/qlink-server/deployments/dev/resources/go-stack.sh start
 
 - OIDC workspace / 多工作区仍 deferred，不阻塞本次切换。
 - `ai:8006` 需要真实 LLM endpoint 才启用；默认不启动。
+- 生产为单机单实例：中间件 HA、服务多副本、OTel Collector、ClickHouse 排序键存量迁移仍需新增节点或云托管后实施，详见 `docs/CURRENT_STATE.md`。
 
 ### Schema 初始化与版本化
 
