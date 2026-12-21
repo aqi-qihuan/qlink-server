@@ -12,7 +12,7 @@
 |---|---|
 | 后端 | Go **1.27.5**（`go.mod` + `Dockerfile` 已对齐，`/health` 返回 `goVersion=go1.27.5`） |
 | 基础镜像 | Alpine **3.25.1**（原 3.22.6；7 个服务镜像已重建，`/etc/alpine-release` 实测一致） |
-| 前端 | Vue 3.5 / TypeScript 6 / Vite 8.4 / Node **>=26.14.0**（构建机 Node 22 亦可构建当前锁文件） |
+| 前端 | Vue 3.5 / TypeScript 6 / Vite 8.4 / Node **26.14.0**（npm 11.21.3；`.nvmrc`、`engines` 与生产构建均使用 26.14.0） |
 | 线上入口 | <https://link.aqi125.cn>、<https://aqi125.cn>（同机 Nginx 反代） |
 | 备案号 | 豫ICP备2021007034号-1（已在三语语言包与页脚更新） |
 | 代码仓库 | `https://github.com/aqi-qihuan/qlink-server`、`https://github.com/aqi-qihuan/qlink-web`（均 `master`） |
