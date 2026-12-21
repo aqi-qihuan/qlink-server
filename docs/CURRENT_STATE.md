@@ -171,7 +171,7 @@ curl -sI https://link.aqi125.cn/ | grep -iE 'x-frame|x-content|referrer|strict-t
 - 越权更新系统域名 id=4 返回 `domain not found`。
 - RabbitMQ 失败消息按 2s/10s/60s 退避，无热循环；DLQ 当前无残留。
 - 主 Redis `noeviction` / 128MB，缓存 Redis `allkeys-lru` / 64MB；MySQL `max_connections=200`。
-- ClickHouse 空闲 CPU ~3%，磁盘 39G/69G（可用 27G）。
+- ClickHouse 空闲 CPU ~3%，镜像清理后磁盘 38G/69G（可用 29G）。
 
 ### 5.3 性能基线（2026-12-16，多 IP 压测）
 
@@ -335,6 +335,7 @@ docker exec qlink-clickhouse clickhouse-client --user default --password "$CH_PW
 - 配置：`/opt/qlink/.env.rustfsmig.bak*`、`/opt/qlink/nginx/default.conf.bak-headers-20261217`、`/opt/qlink/docker-compose.hardening2.yml.bak-redisfix-20261217`、`/opt/qlink/clickhouse/memory.xml.bak-logfix-20261217`。
 - 前端：保留最近的 `web-dist.bak-20261216-mobile`；当前入口由 `no-cache` 保证及时切换。
 - **不删除** MySQL 数据、RabbitMQ vhost、Redis `qlink:` key 或 ClickHouse 数据卷。
+- 已清理明确属于 qlink 的旧功能 tag 与悬空层；`jlesage/firefox:latest`、`redis/redis-stack-server:latest` 等共享镜像未动。
 
 ### 10.3 变更纪律
 
