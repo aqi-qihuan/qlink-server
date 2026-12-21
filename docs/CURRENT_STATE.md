@@ -49,7 +49,6 @@
 | `/opt/qlink/.env.rustfsmig` | 生产环境变量（JWT/RPC/DB/Redis/MQ/Kafka/CH/RustFS、`CACHE_REDIS_ADDR/PWD`、`OTEL_SDK_DISABLED=true`、`CORS_ALLOWED_ORIGINS`） |
 | `/opt/qlink/docker-compose.hardening2.yml` | 7 应用服务 compose；已改为按服务引用 `qlink/app-<svc>:hardening2`（含 env_file、`mem_limit`、healthcheck） |
 | `/opt/qlink/per-service-images/<svc>/` | 方案 B 构建上下文：每个服务一个 strip 二进制 + 专用 Dockerfile，生成 `qlink/app-<svc>:hardening2` |
-| `/opt/qlink/hardening2/` | 7 个 strip 二进制与方案 A 单镜像构建上下文（保留作回滚）；旧未 strip 二进制已移到 `/opt/qlink/bin-backup/20261220-unstripped/` |
 | `/opt/qlink/web` / `/opt/qlink/web-dist` | 前端源码与静态产物；`index.html` 为 `no-cache`，`/assets/` 为 `immutable` |
 | `/opt/qlink/nginx/default.conf` | qlink-frontend 的 nginx 配置（安全响应头、缓存策略、SPA 回退） |
 | `/opt/qlink/clickhouse/` | 独立 ClickHouse 数据、日志、`memory.xml`（系统日志表已 disable） |
@@ -331,9 +330,9 @@ docker exec qlink-clickhouse clickhouse-client --user default --password "$CH_PW
 ### 10.2 回滚资产
 
 - 镜像：`qlink/app:pre-strip-20261220`（670MB 旧镜像）、`qlink/app:hardening2`（280MB 方案 A 单镜像）保留作回滚；当前使用 `qlink/app-<svc>:hardening2` 7 个独立镜像。
-- 编排：`/opt/qlink/docker-compose.hardening2.yml.bak-pre-split-20261221`（拆分前单镜像 compose）；二进制与旧 Dockerfile：`/opt/qlink/bin-backup/20261220-unstripped/`。
-- 配置：`/opt/qlink/.env.rustfsmig.bak*`、`/opt/qlink/nginx/default.conf.bak-headers-20261217`、`/opt/qlink/docker-compose.hardening2.yml.bak-redisfix-20261217`、`/opt/qlink/clickhouse/memory.xml.bak-logfix-20261217`。
-- 前端：保留最近的 `web-dist.bak-20261216-mobile`；当前入口由 `no-cache` 保证及时切换。
+- 编排：旧 compose 变体与备份已清理，当前仅保留 `/opt/qlink/docker-compose.hardening2.yml`；方案 B 回滚依赖镜像 tag 与本文记录。
+- 配置：`/opt/qlink/.env.rustfsmig.bak*`、`/opt/qlink/nginx/default.conf.bak-headers-20261217`、`/opt/qlink/clickhouse/memory.xml.bak-logfix-20261217`。
+- 前端：旧 `web-dist.bak-*` 已清理；当前入口由 `no-cache` 保证及时切换。
 - **不删除** MySQL 数据、RabbitMQ vhost、Redis `qlink:` key 或 ClickHouse 数据卷。
 - 已清理明确属于 qlink 的旧功能 tag 与悬空层；`jlesage/firefox:latest`、`redis/redis-stack-server:latest` 等共享镜像未动。
 
