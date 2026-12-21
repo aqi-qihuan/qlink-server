@@ -11,6 +11,7 @@
 - 7 个服务：`gateway(8888) / account(8001) / data(8002) / link(8003) / shop(8005) / ai(8006) / streamer(8007)`；全部 `/health` 200。
 - 镜像按服务拆分（方案 B）：`qlink/app-<svc>:hardening2` 各 50～58MB，单镜像仅含一个 strip 二进制 + Alpine 基础层；已从早期 670MB 共享镜像压缩而来。
 - 生产总览、架构、安全加固、运维与回滚：**[docs/CURRENT_STATE.md](docs/CURRENT_STATE.md)**。
+- 前后端升级标准化 SOP（步骤/回滚/验证/可复用检查清单）：**[docs/UPGRADE_PLAYBOOK.md](docs/UPGRADE_PLAYBOOK.md)**。
 - 下方 `go-stack.sh` / systemd / Java 切换章节为**本地开发与回滚入口**，不代表当前生产形态。
 
 ## 生产部署速查
