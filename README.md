@@ -2,12 +2,14 @@
 
 短链 link 系统的 Go 实现（7 个长运行服务 + `initschema` 一次性 CLI）。
 
-## 当前状态（2026-12-20）
+## 当前状态（2026-12-21）
 
 - **Go 1.27.5**（`go.mod` 与 `Dockerfile` 已对齐）；`go test ./...` 全通过。
+- **Alpine 3.25.1**（原 3.22.6；7 个服务容器 `/etc/alpine-release` 实测一致）。
 - 生产运行在广州 Lighthouse `lhins-8w1w37al`：Docker Compose 独立项目 `qlink` + 独立网络 `qlink-net`，复用 aurora 的 MySQL/Redis/RabbitMQ/Kafka/RustFS，独立 ClickHouse。
 - 线上入口：<https://link.aqi125.cn>、<https://aqi125.cn>；备案号 豫ICP备2021007034号-1。
 - 7 个服务：`gateway(8888) / account(8001) / data(8002) / link(8003) / shop(8005) / ai(8006) / streamer(8007)`；全部 `/health` 200。
+- 镜像按服务拆分（方案 B）：`qlink/app-<svc>:hardening2` 各 50～58MB，单镜像仅含一个 strip 二进制 + Alpine 基础层；已从早期 670MB 共享镜像压缩而来。
 - 生产总览、架构、安全加固、运维与回滚：**[docs/CURRENT_STATE.md](docs/CURRENT_STATE.md)**。
 - 下方 `go-stack.sh` / systemd / Java 切换章节为**本地开发与回滚入口**，不代表当前生产形态。
 
@@ -21,9 +23,18 @@ docker compose -p qlink -f /opt/qlink/docker-compose.hardening2.yml restart qlin
 # 健康与版本
 for p in 8001 8002 8003 8005 8006 8888; do curl -fsS http://127.0.0.1:$p/health; done
 curl -sI https://link.aqi125.cn/ | grep -iE 'x-frame|x-content|referrer|strict-transport'
+
+# 按服务重建镜像（构建上下文 /opt/qlink/per-service-images/<svc>/）
+for svc in gateway account link data shop ai streamer; do
+  docker build -t "qlink/app-$svc:hardening2" "/opt/qlink/per-service-images/$svc"
+done
+docker compose -p qlink -f /opt/qlink/docker-compose.hardening2.yml \
+  up -d --force-recreate qlink-gateway qlink-account qlink-link qlink-data qlink-shop qlink-ai qlink-streamer
 ```
 
-生产关键约束：MySQL `max_connections=200`；主 Redis `noeviction/128MB` 与缓存 Redis `allkeys-lru/64MB` 分离；RabbitMQ 每队列有 `.retry` + `.dlq`；ClickHouse 系统日志表已关闭；短链域名统一 `https://aqi125.cn`。
+生产关键约束：基础镜像 Alpine 3.25.1；MySQL `max_connections=200`；主 Redis `noeviction/128MB` 与缓存 Redis `allkeys-lru/64MB` 分离；RabbitMQ 每队列有 `.retry` + `.dlq`；ClickHouse 系统日志表已关闭；短链域名统一 `https://aqi125.cn`。
+
+回滚资产：当前 7 个服务镜像；Alpine 旧版 tag `qlink/app-<svc>:alpine322`；单镜像 `qlink/app:hardening2`（280MB，方案 A）与 `qlink/app:pre-strip-20261220`（670MB）。旧 compose 变体、源码/二进制备份与旧前端备份已清理。
 
 ## 目录结构
 
@@ -37,12 +48,13 @@ sql/                     MySQL DDL；sql/clickhouse/ 为 ClickHouse DDL（MySQL 
 tools/                   本地 CI、全链路联调、PV 回归脚本
 tests/integration/       Go 集成测试
 scripts/githooks/        pre-commit / pre-push / commit-msg
+docs/CURRENT_STATE.md    生产总览、架构、安全加固、运维与回滚（唯一有效项目文档）
 ```
 
 ## 环境准备
 
 ```bash
-cd ~/Projects/qlink-server
+cd ~/Projects/link/qlink-server
 cp .env.example .env
 # 按需填写 JWT_SECRET、DB/Redis/MQ/CH/RustFS 凭据；本机已有对齐 link-stack 的 .env（gitignored）
 bash deployments/dev/resources/go-stack.sh build
@@ -119,7 +131,7 @@ python3 tools/pv_chain_regression.py --no-start
   curl -sS -u "$CLICKHOUSE_USER:$CLICKHOUSE_PWD" \
     'http://127.0.0.1:8123/' --data-binary @sql/clickhouse/visit_stats.sql
   ```
-- Redis 跳转缓存前缀为 `sl:redirect:`；从 Java 切换时应清理旧的 `link:redirect:*`。
+- Redis key 统一使用 `qlink:` 前缀（如跳转缓存 `qlink:sl:redirect:*`）；从 Java 切换时应清理旧的无前缀/旧前缀 key，生产禁止 FLUSH 非 qlink key。
 - Kafka 必须独占消费：Go `streamer` 与 Java 4 个 Flink 作业不能同时运行。
 
 ## 可观测性
@@ -148,12 +160,12 @@ GitHub Actions 不启用：本地门禁已覆盖，且避免 artifacts/Packages 
 
 ```bash
 # Go -> Java 回滚
-bash ~/Projects/qlink-server/deployments/dev/resources/go-stack.sh stop
+bash ~/Projects/link/qlink-server/deployments/dev/resources/go-stack.sh stop
 bash ~/Projects/aqicloud-short-link/deployments/dev/resources/host-stack.sh start
 
 # Java -> Go 切换
 bash ~/Projects/aqicloud-short-link/deployments/dev/resources/host-stack.sh stop
-bash ~/Projects/qlink-server/deployments/dev/resources/go-stack.sh start
+bash ~/Projects/link/qlink-server/deployments/dev/resources/go-stack.sh start
 ```
 
 回滚演练已验证：Java 9 单元 active、gateway 302 正常、3 次访问使 `default.visit_stats` 行数 +1；随后停 Java、恢复 Go 栈，PV 回归再次通过。
