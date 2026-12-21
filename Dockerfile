@@ -46,7 +46,7 @@ RUN go build -ldflags="${LDFLAGS}" -o /out/gateway  ./cmd/gateway/  && \
 # ============================================================
 #  Stage 3: 公共运行时基础（所有服务共享，减少重复层）
 # ============================================================
-FROM alpine:3.22 AS runtime-base
+FROM alpine:3.25.1 AS runtime-base
 
 RUN apk --no-cache add \
         ca-certificates \

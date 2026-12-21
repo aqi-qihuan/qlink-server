@@ -11,6 +11,7 @@
 | 组件 | 当前版本 / 状态 |
 |---|---|
 | 后端 | Go **1.27.5**（`go.mod` + `Dockerfile` 已对齐，`/health` 返回 `goVersion=go1.27.5`） |
+| 基础镜像 | Alpine **3.25.1**（原 3.22.6；7 个服务镜像已重建，`/etc/alpine-release` 实测一致） |
 | 前端 | Vue 3.5 / TypeScript 6 / Vite 8.4 / Node **>=26.14.0**（构建机 Node 22 亦可构建当前锁文件） |
 | 线上入口 | <https://link.aqi125.cn>、<https://aqi125.cn>（同机 Nginx 反代） |
 | 备案号 | 豫ICP备2021007034号-1（已在三语语言包与页脚更新） |
@@ -125,7 +126,8 @@
   - 统计 overview 合并查询与时间过滤；Redis 拆分；前端默认域名、二维码、批量选择、请求竞态、定时器泄漏。
   - nginx 安全响应头；备案号更新。
   - Go 1.27.3 → 1.27.5（安全补丁）。
-  - 镜像从 670MB 单镜像优化为 strip 后的 280MB 单镜像（方案 A），再拆为 7 个 47～54MB 独立服务镜像（方案 B）。
+  - 镜像从 670MB 单镜像优化为 strip 后的 280MB 单镜像（方案 A），再拆为 7 个 50～58MB 独立服务镜像（方案 B）。
+  - 基础镜像 Alpine 3.22.6 → 3.25.1；旧版本镜像 tag 为 `qlink/app-<svc>:alpine322`。
 
 ### 4.2 仍需注意
 
@@ -165,7 +167,7 @@ curl -sI https://link.aqi125.cn/ | grep -iE 'x-frame|x-content|referrer|strict-t
 当前实测：
 
 - 7 个服务 health 200；`/health` 显示 `goVersion=go1.27.5`；`web=200`。
-- 镜像已从 670MB 单镜像优化为 **7 个按服务拆分的镜像**：`qlink/app-{gateway,account,link,data,shop,ai,streamer}:hardening2` 各 47～54MB，ENTRYPOINT 为单个二进制；共享 Alpine 基础+依赖约 12MB，7 个二进制层合计 255MB。方案 A 的单镜像 `qlink/app:hardening2`（280MB）保留作回滚。
+- 镜像已从 670MB 单镜像优化为 **7 个按服务拆分的镜像**：`qlink/app-{gateway,account,link,data,shop,ai,streamer}:hardening2` 各 50～58MB，ENTRYPOINT 为单个二进制；共享 Alpine 基础+依赖约 12MB，7 个二进制层合计 255MB。方案 A 的单镜像 `qlink/app:hardening2`（280MB）保留作回滚。
 - overview 有数据区间返回完整汇总；空区间（如 20260101-20260102）返回全 0/空数组。
 - 越权更新系统域名 id=4 返回 `domain not found`。
 - RabbitMQ 失败消息按 2s/10s/60s 退避，无热循环；DLQ 当前无残留。
@@ -330,6 +332,7 @@ docker exec qlink-clickhouse clickhouse-client --user default --password "$CH_PW
 ### 10.2 回滚资产
 
 - 镜像：`qlink/app:pre-strip-20261220`（670MB 旧镜像）、`qlink/app:hardening2`（280MB 方案 A 单镜像）保留作回滚；当前使用 `qlink/app-<svc>:hardening2` 7 个独立镜像。
+- Alpine 回滚：`qlink/app-<svc>:alpine322`（7 个旧基础镜像 tag）。
 - 编排：旧 compose 变体与备份已清理，当前仅保留 `/opt/qlink/docker-compose.hardening2.yml`；方案 B 回滚依赖镜像 tag 与本文记录。
 - 配置：`/opt/qlink/.env.rustfsmig.bak*`、`/opt/qlink/nginx/default.conf.bak-headers-20261217`、`/opt/qlink/clickhouse/memory.xml.bak-logfix-20261217`。
 - 前端：旧 `web-dist.bak-*` 已清理；当前入口由 `no-cache` 保证及时切换。
