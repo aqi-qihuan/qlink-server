@@ -80,6 +80,10 @@ func (ctrl *ShortLinkController) Add(c *gin.Context) {
 		response.JSON(c, response.BuildError("invalid original url: "+err.Error()))
 		return
 	}
+	if len(req.Password) > 72 {
+		response.JSON(c, response.BuildError("password must be at most 72 bytes"))
+		return
+	}
 	if ctrl.rmq == nil {
 		response.JSON(c, response.BuildError("message queue unavailable, please retry later"))
 		return
@@ -190,7 +194,9 @@ func (ctrl *ShortLinkController) Add(c *gin.Context) {
 		log.Printf("[MQ] publish short link add error: %v", err)
 		// Roll back the Redis quota pre-decrement and code lock so the user can retry.
 		if ctrl.rdb != nil {
-			ctrl.rdb.Incr(c.Request.Context(), constant.FormatDayTotalTrafficKey(loginUser.AccountNo))
+			// Do not INCR the remaining-quota key here: account service may
+			// have already deducted it. Deleting lets next Reduce recompute.
+			ctrl.rdb.Del(c.Request.Context(), constant.FormatDayTotalTrafficKey(loginUser.AccountNo))
 			ctrl.rdb.Del(c.Request.Context(), constant.FormatCodeLockKey(code))
 		}
 		response.JSON(c, response.BuildError("create short link failed, please retry"))
@@ -361,6 +367,10 @@ func (ctrl *ShortLinkController) Update(c *gin.Context) {
 			return
 		}
 	}
+	if len(req.Password) > 72 {
+		response.JSON(c, response.BuildError("password must be at most 72 bytes"))
+		return
+	}
 	if ctrl.rmq == nil {
 		response.JSON(c, response.BuildError("message queue unavailable, please retry later"))
 		return
@@ -465,7 +475,7 @@ func (ctrl *ShortLinkController) Status(c *gin.Context) {
 
 	// Invalidate Redis cache so next Dispatch picks up new state
 	if ctrl.rdb != nil {
-		ctrl.rdb.Del(c, constant.FormatShortLinkCacheKey(req.Code))
+		service.InvalidateRedirectCache(ctrl.rdb, req.Code)
 	}
 
 	response.JSON(c, response.BuildSuccess())
@@ -578,18 +588,14 @@ func (ctrl *ShortLinkController) checkTrafficQuota(ctx context.Context, accountN
 	if ctrl.rdb == nil {
 		return true
 	}
+	// The key is the account service's REMAINING quota (set by Reduce).
+	// Never DECR it here; TrafficService.Reduce is the single atomic enforcer.
 	script := redis.NewScript(`
 		local val = redis.call('get', KEYS[1])
 		if val then
-			return redis.call('decr', KEYS[1])
-		else
-			-- Key doesn't exist (new user, new day, or cache expired).
-			-- Set a temporary value of 0 so the next request will be rejected
-			-- (-1) until the account service's Reduce method initializes the
-			-- real quota. Return 0 (>= 0) to allow this first request through.
-			redis.call('set', KEYS[1], 0, 'EX', 86400)
-			return 0
+			return tonumber(val)
 		end
+		return 1
 	`)
 	key := constant.FormatDayTotalTrafficKey(accountNo)
 	result, err := script.Run(ctx, ctrl.rdb, []string{key}).Int()

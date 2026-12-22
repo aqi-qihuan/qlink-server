@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/aqi/qlink-server/internal/common/constant"
 	"github.com/aqi/qlink-server/internal/common/enums"
 	"github.com/aqi/qlink-server/internal/common/interceptor"
 	"github.com/aqi/qlink-server/internal/common/model"
@@ -165,7 +164,7 @@ func (ctrl *BatchController) Status(c *gin.Context) {
 	}
 
 	if ctrl.rdb != nil {
-		ctrl.rdb.Del(c.Request.Context(), constant.FormatShortLinkCacheKey(req.Code))
+		service.InvalidateRedirectCache(ctrl.rdb, req.Code)
 	}
 
 	ctrl.opLog.Record(loginUser.AccountNo, "link:status", "short_link", req.Code, c.ClientIP(), c.GetHeader("User-Agent"),

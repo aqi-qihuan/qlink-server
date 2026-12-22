@@ -102,6 +102,21 @@ func (s *ABTestService) Create(req *request.CreateABTestRequest, accountNo int64
 	if trafficSplit == "" {
 		trafficSplit = "equal"
 	}
+	if len(req.Variants) < 2 {
+		return response.BuildError("at least 2 variants required")
+	}
+	if trafficSplit == "weighted" {
+		sum := 0
+		for _, vr := range req.Variants {
+			if vr.Weight < 0 {
+				return response.BuildError("variant weight must not be negative")
+			}
+			sum += vr.Weight
+		}
+		if sum != 100 {
+			return response.BuildError("variant weights must sum to 100")
+		}
+	}
 
 	abTest := &model.ABTestDO{
 		AccountNo:     accountNo,

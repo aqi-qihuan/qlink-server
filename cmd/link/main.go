@@ -41,7 +41,7 @@ func main() {
 		log.Fatalf("[FATAL] %v", err)
 	}
 	if err := middleware.ValidateRPCToken(); err != nil {
-		log.Printf("[WARN] %v", err)
+		log.Fatalf("[FATAL] invalid RPC_TOKEN: %v", err)
 	}
 
 	port := getEnv("PORT", "8003")
@@ -92,7 +92,7 @@ func main() {
 	// RabbitMQ
 	rmq, err := mq.NewRabbitMQ(rabbitURL)
 	if err != nil {
-		log.Printf("rabbitmq connect failed: %v (MQ features disabled)", err)
+		log.Fatalf("rabbitmq connect failed: %v (required dependency, exiting for supervisor restart)", err)
 	}
 	// P0-4: exit non-zero on connection loss so systemd restarts us with a
 	// fresh connection and re-declared topology; never idle with dead consumers.
@@ -150,6 +150,7 @@ func main() {
 	brandCtrl := controller.NewBrandConfigController(db0)
 
 	// Gin router
+	gin.SetMode(gin.ReleaseMode)
 	r := gin.Default()
 	r.SetTrustedProxies([]string{"127.0.0.1", "::1", "172.17.0.0/16", "172.21.0.0/16"})
 	r.Use(telemetry.HTTPMiddleware(serviceName))
@@ -158,6 +159,7 @@ func main() {
 
 	// Health check (Docker HEALTHCHECK)
 	r.GET("/health", middleware.HealthHandler("link"))
+	r.GET("/readyz", middleware.ReadyHandler("link", middleware.GormReady(db0), middleware.RedisReady(rdb), middleware.RabbitReady(rmq)))
 
 	// Short link redirect (hot path, no auth)
 	r.GET("/:shortLinkCode", linkApiCtrl.Dispatch)

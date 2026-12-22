@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,7 +23,9 @@ type RabbitMQ struct {
 	fatalCh chan error
 	// closing is set by Close() so an intentional shutdown is not reported as
 	// a fatal connection loss (which would kill the process during stop).
-	closing atomic.Bool
+	closing   atomic.Bool
+	publishMu sync.Mutex
+	confirmCh <-chan amqp.Confirmation
 }
 
 const (
@@ -80,7 +83,16 @@ func NewRabbitMQ(url string) (*RabbitMQ, error) {
 		conn.Close()
 		return nil, fmt.Errorf("rabbitmq channel failed: %w", err)
 	}
-	r := &RabbitMQ{conn: conn, channel: ch, fatalCh: make(chan error, 1)}
+	if err := ch.Confirm(false); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("rabbitmq publisher confirm failed: %w", err)
+	}
+	r := &RabbitMQ{
+		conn:      conn,
+		channel:   ch,
+		fatalCh:   make(chan error, 1),
+		confirmCh: ch.NotifyPublish(make(chan amqp.Confirmation, 16)),
+	}
 	r.monitorConnection()
 	return r, nil
 }
@@ -154,12 +166,27 @@ func (r *RabbitMQ) PublishJSON(exchange, routingKey string, body any) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return r.channel.PublishWithContext(ctx, exchange, routingKey, false, false, amqp.Publishing{
+	r.publishMu.Lock()
+	defer r.publishMu.Unlock()
+	if err := r.channel.PublishWithContext(ctx, exchange, routingKey, true, false, amqp.Publishing{
 		ContentType:  "application/json",
 		DeliveryMode: amqp.Persistent,
 		Timestamp:    time.Now(),
 		Body:         data,
-	})
+	}); err != nil {
+		return fmt.Errorf("rabbitmq publish failed: %w", err)
+	}
+	if r.confirmCh != nil {
+		select {
+		case confirm, ok := <-r.confirmCh:
+			if !ok || !confirm.Ack {
+				return fmt.Errorf("rabbitmq publisher nack/closed for %s/%s", exchange, routingKey)
+			}
+		case <-ctx.Done():
+			return fmt.Errorf("rabbitmq publish confirm timeout for %s/%s", exchange, routingKey)
+		}
+	}
+	return nil
 }
 
 // Consume starts consuming from a queue with panic recovery and bounded
@@ -246,7 +273,13 @@ func (r *RabbitMQ) handleMessage(msg amqp.Delivery, queueName string, handler fu
 	defer func() {
 		if rec := recover(); rec != nil {
 			log.Printf("[RabbitMQ] handler panic on %s: %v", queueName, rec)
-			_ = msg.Nack(false, false) // poison message: drop after logging
+			attempt := deliveryRetryCount(msg.Headers) + 1
+			if pubErr := r.publishDead(queueName, msg, attempt, fmt.Errorf("panic: %v", rec)); pubErr != nil {
+				log.Printf("[RabbitMQ] publish DLQ for panic on %s failed: %v", queueName, pubErr)
+				_ = msg.Nack(false, false)
+			} else {
+				_ = msg.Ack(false)
+			}
 		}
 	}()
 

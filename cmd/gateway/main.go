@@ -52,6 +52,7 @@ func main() {
 		Password: redisPwd,
 	})
 
+	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.SetTrustedProxies([]string{"127.0.0.1", "::1", "172.17.0.0/16", "172.21.0.0/16"})
 	r.Use(gin.Recovery())
@@ -65,6 +66,7 @@ func main() {
 
 	// Health check
 	r.GET("/health", middleware.HealthHandler("gateway"))
+	r.GET("/readyz", middleware.ReadyHandler("gateway", middleware.RedisReady(rdb)))
 
 	// Route 1: /* -> link-service (short link redirect)
 	r.Any("/:shortLinkCode", reverseProxy(linkAddr))

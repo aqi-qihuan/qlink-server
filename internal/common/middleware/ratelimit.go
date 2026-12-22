@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/aqi/qlink-server/internal/common/constant"
+	"github.com/aqi/qlink-server/internal/common/util"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 )
@@ -103,6 +104,12 @@ func (l *LocalRateLimiter) cleanupLoop() {
 	}
 }
 
+// Allow consumes one token for ip without going through Gin (local fallback).
+func (l *LocalRateLimiter) Allow(ip string) bool {
+	val, _ := l.limiters.LoadOrStore(ip, newRateBucket(l.rps, l.burst))
+	return val.(*rateBucket).allow()
+}
+
 // Close stops the cleanup goroutine. Safe to call multiple times.
 func (l *LocalRateLimiter) Close() error {
 	l.stopOnce.Do(func() { close(l.stopCh) })
@@ -125,8 +132,7 @@ func (l *LocalRateLimiter) Middleware() gin.HandlerFunc {
 }
 
 // RedisRateLimiter returns a distributed sliding-window rate limiter using Redis.
-// Fail-open: if Redis is unavailable the request is allowed through, to avoid
-// taking the whole gateway down with the limiter backend.
+// If Redis is unavailable it falls back to a per-process local token bucket.
 func RedisRateLimiter(rdb *redis.Client, maxReqs int, window time.Duration) gin.HandlerFunc {
 	ctx := context.Background()
 
@@ -145,7 +151,7 @@ func RedisRateLimiter(rdb *redis.Client, maxReqs int, window time.Duration) gin.
 
 		if count < max_reqs then
 			-- Add current request
-			redis.call('ZADD', key, now, now .. '-' .. math.random(100000))
+			redis.call('ZADD', key, now, ARGV[4])
 			redis.call('EXPIRE', key, math.ceil(window / 1000))
 			return 1
 		else
@@ -153,14 +159,24 @@ func RedisRateLimiter(rdb *redis.Client, maxReqs int, window time.Duration) gin.
 		end
 	`)
 
+	// Local fallback keeps rate limiting active when Redis is unavailable.
+	burst := maxReqs
+	if burst < 1 {
+		burst = 1
+	}
+	fallback := NewLocalRateLimiter(float64(maxReqs)/window.Seconds(), burst)
 	return func(c *gin.Context) {
 		ip := c.ClientIP()
 		key := constant.RedisKey(fmt.Sprintf("ratelimit:%s", ip))
 		now := time.Now().UnixMilli()
 
-		result, err := script.Run(ctx, rdb, []string{key}, maxReqs, window.Milliseconds(), now).Int()
+		result, err := script.Run(ctx, rdb, []string{key}, maxReqs, window.Milliseconds(), now, util.GenerateUUID()).Int()
 		if err != nil {
-			// Redis down, allow request (fail open)
+			if !fallback.Allow(ip) {
+				c.JSON(http.StatusTooManyRequests, gin.H{"code": 500101, "msg": "rate limit exceeded"})
+				c.Abort()
+				return
+			}
 			c.Next()
 			return
 		}

@@ -106,6 +106,7 @@ func (s *ShortLinkService) HandleAddShortLink(eventMessage *model.EventMessage) 
 			return false
 		}
 		if err2 == nil {
+			s.releaseCodeLock(shortLinkCode, accountNo)
 			return true
 		}
 		if !errors.Is(err2, errCodeCollision) {
@@ -129,6 +130,26 @@ func (s *ShortLinkService) HandleAddShortLink(eventMessage *model.EventMessage) 
 	return false
 }
 
+// InvalidateRedirectCache deletes the redirect cache immediately and once
+// more after a short delay, closing the read-then-delete race where Dispatch
+// re-populates a stale ACTIVE row after a concurrent update/delete.
+func InvalidateRedirectCache(rdb *redis.Client, code string) {
+	if rdb == nil || code == "" {
+		return
+	}
+	key := constant.FormatShortLinkCacheKey(code)
+	ctx := context.Background()
+	if err := rdb.Del(ctx, key).Err(); err != nil {
+		log.Printf("[Cache] invalidate redirect cache %s failed: %v", code, err)
+	}
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		if err := rdb.Del(ctx, key).Err(); err != nil {
+			log.Printf("[Cache] delayed invalidate redirect cache %s failed: %v", code, err)
+		}
+	}()
+}
+
 // handleAddCLink inserts into short_link table (C-side / client-facing).
 // Returns errCodeCollision when the code is taken so the caller can retry with
 // a fresh code; other errors are returned as-is and handled by MQ.
@@ -138,7 +159,7 @@ func (s *ShortLinkService) handleAddCLink(addReq *request.ShortLinkAddRequest, c
 	tableName := sharding.GetTableName("short_link", tableSuffix)
 
 	var existing linkmodel.ShortLinkDO
-	err := s.dbs[dbIdx].Table(tableName).Where("code = ? AND del = 0", code).First(&existing).Error
+	err := s.dbs[dbIdx].Table(tableName).Where("code = ?", code).First(&existing).Error
 	if err == nil {
 		// Bounded MQ retries can redeliver an already-committed add event.
 		// Treat an identical row as success instead of generating a second
@@ -165,10 +186,9 @@ func (s *ShortLinkService) handleAddCLink(addReq *request.ShortLinkAddRequest, c
 	if addReq.Password != "" {
 		hash, err := bcrypt.GenerateFromPassword([]byte(addReq.Password), bcrypt.DefaultCost)
 		if err != nil {
-			log.Printf("[MQ] bcrypt hash error: %v", err)
-		} else {
-			passwordHash = string(hash)
+			return fmt.Errorf("hash password failed: %w", err)
 		}
+		passwordHash = string(hash)
 	}
 
 	shortLinkDO := linkmodel.ShortLinkDO{
@@ -187,6 +207,9 @@ func (s *ShortLinkService) handleAddCLink(addReq *request.ShortLinkAddRequest, c
 	}
 
 	if err := s.dbs[dbIdx].Table(tableName).Create(&shortLinkDO).Error; err != nil {
+		if strings.Contains(err.Error(), "Duplicate entry") {
+			return errCodeCollision
+		}
 		return fmt.Errorf("insert short_link: %w", err)
 	}
 	// Mark the traffic task FINISH only after the short link really exists;
@@ -227,7 +250,7 @@ func (s *ShortLinkService) handleAddMapping(addReq *request.ShortLinkAddRequest,
 	var existing linkmodel.GroupCodeMappingDO
 	// Check code globally: the table has a unique key on code, so a row owned
 	// by another account/group must be a collision, not an insert error.
-	err := s.dbs[dbIdx].Table(tableName).Where("code = ? AND del = 0", code).First(&existing).Error
+	err := s.dbs[dbIdx].Table(tableName).Where("code = ?", code).First(&existing).Error
 	if err == nil {
 		if existing.AccountNo == accountNo && existing.GroupID == int64(addReq.GroupID) &&
 			existing.OriginalUrl == addReq.OriginalUrl {
@@ -255,6 +278,9 @@ func (s *ShortLinkService) handleAddMapping(addReq *request.ShortLinkAddRequest,
 	}
 
 	if err := s.dbs[dbIdx].Table(tableName).Create(&mappingDO).Error; err != nil {
+		if strings.Contains(err.Error(), "Duplicate entry") {
+			return errCodeCollision
+		}
 		return fmt.Errorf("insert group_code_mapping: %w", err)
 	}
 	return nil
@@ -424,11 +450,29 @@ func (s *ShortLinkService) acquireCodeLock(code string, accountNo int64) (bool, 
 		end
 	`)
 	result, err := script.Run(context.Background(), s.rdb, []string{constant.FormatCodeLockKey(code)},
-		fmt.Sprintf("%d", accountNo), 100).Int()
+		fmt.Sprintf("%d", accountNo), 30).Int()
 	if err != nil {
 		return false, fmt.Errorf("acquire code lock: %w", err)
 	}
 	return result == 1 || result == 2, nil
+}
+
+// releaseCodeLock frees the code lock once the DB write succeeds so a
+// different account colliding on the same code is not blocked for the full TTL.
+func (s *ShortLinkService) releaseCodeLock(code string, accountNo int64) {
+	if s.rdb == nil {
+		return
+	}
+	script := redis.NewScript(`
+		if redis.call('get', KEYS[1]) == ARGV[1] then
+			return redis.call('del', KEYS[1])
+		end
+		return 0
+	`)
+	if err := script.Run(context.Background(), s.rdb, []string{constant.FormatCodeLockKey(code)},
+		fmt.Sprintf("%d", accountNo)).Err(); err != nil {
+		log.Printf("[MQ] release code lock failed (%s): %v", code, err)
+	}
 }
 
 // reduceTraffic calls the account service to deduct traffic via HTTP RPC.
@@ -526,9 +570,9 @@ func parseExpired(expired any) *time.Time {
 	if s == "" || s == "-1" {
 		return nil
 	}
-	t, err := time.Parse("2006-01-02 15:04:05", s)
+	t, err := time.ParseInLocation("2006-01-02 15:04:05", s, time.Local)
 	if err != nil {
-		t, err = time.Parse("2006-01-02", s)
+		t, err = time.ParseInLocation("2006-01-02", s, time.Local)
 		if err != nil {
 			return nil
 		}
@@ -652,7 +696,8 @@ func (s *ShortLinkService) ReconcileLinkTables() {
 		for _, suffix := range sharding.TableSuffixList {
 			table := sharding.GetTableName("short_link", suffix)
 			var lastID int64
-			for checked < maxRows {
+			tableChecked := 0 // per-table budget so later shards are never starved
+			for tableChecked < maxRows {
 				var rows []struct {
 					ID        int64  `gorm:"column:id"`
 					Code      string `gorm:"column:code"`
@@ -674,6 +719,7 @@ func (s *ShortLinkService) ReconcileLinkTables() {
 				for _, r := range rows {
 					lastID = r.ID
 					checked++
+					tableChecked++
 					mDbIdx, mTableIdx := sharding.RouteGroupCodeMapping(r.AccountNo, r.GroupID)
 					mTable := sharding.GetTableName("group_code_mapping", fmt.Sprintf("%d", mTableIdx))
 					var m struct {
@@ -686,23 +732,44 @@ func (s *ShortLinkService) ReconcileLinkTables() {
 						Select("id, title, state, del").
 						Where("code = ? AND account_no = ? AND group_id = ?", r.Code, r.AccountNo, r.GroupID).
 						First(&m).Error; err != nil {
+						// Missing mapping row: rebuild from short_link (redirect source of truth)
+						// instead of skipping, which left links redirectable but invisible in lists.
+						if errors.Is(err, gorm.ErrRecordNotFound) && r.Del == 0 {
+							var c linkmodel.ShortLinkDO
+							if e := db.Table(table).Where("id = ?", r.ID).First(&c).Error; e == nil {
+								repair := linkmodel.GroupCodeMappingDO{
+									ID:          int64(util.GenerateSnowflakeID()),
+									AccountNo:   c.AccountNo,
+									Code:        c.Code,
+									Title:       c.Title,
+									OriginalUrl: c.OriginalUrl,
+									Domain:      c.Domain,
+									GroupID:     c.GroupID,
+									Expired:     c.Expired,
+									Sign:        c.Sign,
+									State:       c.State,
+									Del:         0,
+								}
+								if e := s.dbs[mDbIdx].Table(mTable).Create(&repair).Error; e == nil {
+									fixed++
+								} else {
+									log.Printf("[Reconcile] rebuild mapping %s failed: %v", r.Code, e)
+								}
+							}
+						}
 						continue
 					}
 					if m.Del != r.Del {
-						if r.Del == 1 {
-							s.dbs[mDbIdx].Table(mTable).Where("id = ?", m.ID).Update("del", 1)
-						} else {
-							db.Table(table).Where("id = ?", r.ID).Update("del", 1)
-							if s.rdb != nil {
-								s.rdb.Del(context.Background(), constant.FormatShortLinkCacheKey(r.Code))
-							}
-						}
+						// short_link is the source of truth for del/state; never
+						// delete a live short_link just because mapping was soft-deleted.
+						s.dbs[mDbIdx].Table(mTable).Where("id = ?", m.ID).Update("del", r.Del)
+						InvalidateRedirectCache(s.rdb, r.Code)
 						fixed++
 					}
 					if m.State != "" && r.State != "" && m.State != r.State {
 						s.dbs[mDbIdx].Table(mTable).Where("id = ?", m.ID).Update("state", r.State)
 						if s.rdb != nil {
-							s.rdb.Del(context.Background(), constant.FormatShortLinkCacheKey(r.Code))
+							InvalidateRedirectCache(s.rdb, r.Code)
 						}
 						fixed++
 					}

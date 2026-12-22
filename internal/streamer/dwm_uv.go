@@ -64,7 +64,7 @@ func (j *DWMUVJob) Run(ctx context.Context) {
 			continue
 		}
 
-		isUnique, err := j.checkUniqueVisitor(ctx, msg.Value)
+		isUnique, currentDate, udid, err := j.checkUniqueVisitorRead(ctx, msg.Value)
 		if err != nil {
 			log.Printf("[DWM-UV] check error: %v", err)
 			// Do NOT commit on check failure (e.g. Redis down) — re-deliver.
@@ -77,6 +77,11 @@ func (j *DWMUVJob) Run(ctx context.Context) {
 			if err != nil {
 				log.Printf("[DWM-UV] write error: %v", err)
 				// Do NOT commit on write failure — re-deliver.
+				time.Sleep(time.Second)
+				continue
+			}
+			if err := j.markUniqueVisitor(ctx, udid, currentDate); err != nil {
+				log.Printf("[DWM-UV] mark visitor state error: %v", err)
 				time.Sleep(time.Second)
 				continue
 			}
@@ -97,50 +102,46 @@ func (j *DWMUVJob) Stop() {
 // checkUniqueVisitor returns true if this is the first visit for this udid today.
 // Uses Redis SETNX with 1-day TTL (matches Java's ValueState + TTL of 1 day).
 func (j *DWMUVJob) checkUniqueVisitor(ctx context.Context, raw []byte) (bool, error) {
-	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil {
+	isUnique, currentDate, udid, err := j.checkUniqueVisitorRead(ctx, raw)
+	if err != nil || !isUnique {
+		return isUnique, err
+	}
+	if err := j.markUniqueVisitor(ctx, udid, currentDate); err != nil {
 		return false, err
 	}
+	return true, nil
+}
 
+func (j *DWMUVJob) checkUniqueVisitorRead(ctx context.Context, raw []byte) (bool, string, string, error) {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return false, "", "", err
+	}
 	udid, _ := obj["udid"].(string)
 	if udid == "" {
-		return true, nil
+		return true, "", "", nil
 	}
-
-	visitTime, _ := obj["visitTime"].(float64)
-	currentDate := FormatDate(int64(visitTime))
-	redisKey := constant.RedisKey("streamer:uv:" + udid)
-
-	// SETNX: set if not exists, with 1-day TTL
-	set, err := j.rdb.SetNX(ctx, redisKey, currentDate, uvTTL).Result()
-	if err != nil {
-		// Redis failure: return error so the message is re-delivered, NOT
-		// committed. Previously returned true (unique), causing UV counts
-		// to be severely inflated during Redis outages.
-		return false, fmt.Errorf("redis SETNX failed: %w", err)
+	visitTime := parseInt64Value(obj["visitTime"])
+	if visitTime <= 0 {
+		visitTime = time.Now().UnixMilli()
 	}
-
-	if set {
-		// Key was newly created → first visit today → unique
-		return true, nil
+	currentDate := FormatDate(visitTime)
+	stored, err := j.rdb.Get(ctx, constant.RedisKey("streamer:uv:"+udid)).Result()
+	switch {
+	case err == redis.Nil:
+		return true, currentDate, udid, nil
+	case err != nil:
+		return false, "", "", fmt.Errorf("redis GET failed: %w", err)
 	}
+	return !strings.EqualFold(stored, currentDate), currentDate, udid, nil
+}
 
-	// Key already exists → check if same date
-	stored, err := j.rdb.Get(ctx, redisKey).Result()
-	if err != nil && err != redis.Nil {
-		return false, fmt.Errorf("redis GET failed: %w", err)
+func (j *DWMUVJob) markUniqueVisitor(ctx context.Context, udid, currentDate string) error {
+	if udid == "" {
+		return nil
 	}
-
-	if strings.EqualFold(stored, currentDate) {
-		// Same date → already counted → not unique
-		return false, nil
+	if err := j.rdb.Set(ctx, constant.RedisKey("streamer:uv:"+udid), currentDate, uvTTL).Err(); err != nil {
+		return fmt.Errorf("%w: set uv state: %v", errVisitorState, err)
 	}
-
-	// Different date → update and count as unique. A failed refresh must
-	// surface so Kafka redelivers; returning true here would either drop
-	// the visitor's next event or miscount UV during a Redis outage.
-	if err := j.rdb.Set(ctx, redisKey, currentDate, uvTTL).Err(); err != nil {
-		return false, fmt.Errorf("redis SET failed: %w", err)
-	}
-	return true, nil
+	return nil
 }

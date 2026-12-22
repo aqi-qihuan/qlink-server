@@ -71,7 +71,7 @@ func main() {
 	// RabbitMQ
 	rmq, err := mq.NewRabbitMQ(rabbitURL)
 	if err != nil {
-		log.Printf("rabbitmq connect failed: %v (MQ features disabled)", err)
+		log.Fatalf("rabbitmq connect failed: %v (required dependency, exiting for supervisor restart)", err)
 	}
 	// P0-4: exit non-zero on connection loss so systemd restarts us with a
 	// fresh connection and re-declared topology; never idle with dead consumers.
@@ -116,6 +116,7 @@ func main() {
 	callbackCtrl := controller.NewCallbackController(rdb, rmq, &payCfg, db)
 
 	// Gin router
+	gin.SetMode(gin.ReleaseMode)
 	r := gin.Default()
 	r.SetTrustedProxies([]string{"127.0.0.1", "::1", "172.17.0.0/16", "172.21.0.0/16"})
 	r.Use(telemetry.HTTPMiddleware(serviceName))
@@ -124,6 +125,7 @@ func main() {
 
 	// Health check (Docker HEALTHCHECK)
 	r.GET("/health", middleware.HealthHandler("shop"))
+	r.GET("/readyz", middleware.ReadyHandler("shop", middleware.GormReady(db), middleware.RedisReady(rdb), middleware.RabbitReady(rmq)))
 
 	// Public endpoints
 	r.GET("/api/product/v1/list", productCtrl.List)

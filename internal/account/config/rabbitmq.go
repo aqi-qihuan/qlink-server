@@ -11,16 +11,18 @@ const (
 	ExchangeTraffic = "traffic.event.exchange"
 	ExchangeError   = "traffic.error.exchange"
 
-	QueueFreeInit     = "traffic.free_init.queue"
-	QueueReleaseDelay = "traffic.release.delay.queue"
-	QueueRelease      = "traffic.release.queue"
-	QueueOrderTraffic = "order.traffic.queue"
-	QueueError        = "traffic.error.queue"
+	QueueFreeInit       = "traffic.free_init.queue"
+	QueueReleaseDelay   = "traffic.release.delay.queue"
+	QueueReleaseDelay5m = "traffic.release.delay5m.queue"
+	QueueRelease        = "traffic.release.queue"
+	QueueOrderTraffic   = "order.traffic.queue"
+	QueueError          = "traffic.error.queue"
 
-	RoutingKeyFreeInit     = "traffic.free_init.routing.key"
-	RoutingKeyReleaseDelay = "traffic.release.delay.routing.key"
-	RoutingKeyRelease      = "traffic.release.routing.key"
-	RoutingKeyError        = "traffic.error.routing.key"
+	RoutingKeyFreeInit       = "traffic.free_init.routing.key"
+	RoutingKeyReleaseDelay   = "traffic.release.delay.routing.key"
+	RoutingKeyReleaseDelay5m = "traffic.release.delay5m.routing.key"
+	RoutingKeyRelease        = "traffic.release.routing.key"
+	RoutingKeyError          = "traffic.error.routing.key"
 )
 
 // SetupExchangesAndQueues declares all exchanges, queues, and bindings for the account service.
@@ -46,6 +48,20 @@ func SetupExchangesAndQueues(rmq *mq.RabbitMQ) {
 	}
 	if err := rmq.BindQueue(QueueReleaseDelay, RoutingKeyReleaseDelay, ExchangeTraffic); err != nil {
 		log.Fatalf("bind queue %s: %v", QueueReleaseDelay, err)
+	}
+
+	// 5-minute delay: must exceed MQ retry window (2+10+60=72s) so a
+	// delayed refund cannot fire before the final redelivery attempt.
+	delay5mArgs := amqp.Table{
+		"x-message-ttl":             int64(300000),
+		"x-dead-letter-exchange":    ExchangeTraffic,
+		"x-dead-letter-routing-key": RoutingKeyRelease,
+	}
+	if _, err := rmq.DeclareQueue(QueueReleaseDelay5m, delay5mArgs); err != nil {
+		log.Fatalf("declare queue %s: %v", QueueReleaseDelay5m, err)
+	}
+	if err := rmq.BindQueue(QueueReleaseDelay5m, RoutingKeyReleaseDelay5m, ExchangeTraffic); err != nil {
+		log.Fatalf("bind queue %s: %v", QueueReleaseDelay5m, err)
 	}
 
 	// Release queue (dead-letter target, consumed by listener)

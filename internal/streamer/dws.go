@@ -3,6 +3,7 @@ package streamer
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"strings"
 	"sync"
@@ -339,8 +340,8 @@ func (j *DWSJob) batchInsert(ctx context.Context, records []*VisitStats) error {
 			r.PV, r.UV, r.StartTime, r.EndTime, r.VisitTime,
 		)
 		if err != nil {
-			log.Printf("[DWS] append error: %v", err)
-			continue
+			// Never commit offsets for a partially appended batch.
+			return fmt.Errorf("append stats record: %w", err)
 		}
 	}
 

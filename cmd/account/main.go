@@ -80,7 +80,7 @@ func main() {
 	// RabbitMQ
 	rmq, err := mq.NewRabbitMQ(rabbitURL)
 	if err != nil {
-		log.Printf("rabbitmq connect failed: %v (MQ features disabled)", err)
+		log.Fatalf("rabbitmq connect failed: %v (required dependency, exiting for supervisor restart)", err)
 	}
 	// P0-4: exit non-zero on connection loss so systemd restarts us with a
 	// fresh connection and re-declared topology; never idle with dead consumers.
@@ -136,6 +136,11 @@ func main() {
 		Port:        port,
 	})
 
+	// SMS provider guard: never fall back to the dev log provider in prod.
+	if getEnv("APP_ENV", "dev") == "prod" && getEnv("SMS_PROVIDER", "log") == "log" {
+		log.Fatalf("[FATAL] SMS_PROVIDER=log is not allowed in production (verification codes would be logged)")
+	}
+
 	// File storage
 	var store storage.Storage
 	switch storageType {
@@ -178,9 +183,11 @@ func main() {
 	apiTokenCtrl := controller.NewApiTokenController(apiTokenSvc)
 
 	// Gin router
+	gin.SetMode(gin.ReleaseMode)
 	r := gin.Default()
 	r.SetTrustedProxies([]string{"127.0.0.1", "::1", "172.17.0.0/16", "172.21.0.0/16"})
 	r.Use(telemetry.HTTPMiddleware(serviceName))
+	r.Use(middleware.CorsMiddleware())
 	r.GET("/metrics", telemetry.MetricsHandler())
 
 	// OAuth controller (only active when at least one provider is configured)
@@ -192,10 +199,9 @@ func main() {
 		r.GET("/api/account/v1/oauth/:provider/callback", oauthCtrl.Callback)
 		log.Println("OAuth routes registered")
 	}
-	r.Use(middleware.CorsMiddleware())
-
 	// Health check (Docker HEALTHCHECK)
 	r.GET("/health", middleware.HealthHandler("account"))
+	r.GET("/readyz", middleware.ReadyHandler("account", middleware.GormReady(db), middleware.RedisReady(rdb), middleware.RabbitReady(rmq)))
 
 	// Serve uploaded files (local storage only)
 	if storageType == "local" {

@@ -83,6 +83,7 @@ func main() {
 	statsCtrl := controller.NewVisitStatsController(statsSvc)
 
 	// Gin router
+	gin.SetMode(gin.ReleaseMode)
 	r := gin.Default()
 	r.SetTrustedProxies([]string{"127.0.0.1", "::1", "172.17.0.0/16", "172.21.0.0/16"})
 	r.Use(telemetry.HTTPMiddleware(serviceName))
@@ -91,6 +92,7 @@ func main() {
 
 	// Health check (Docker HEALTHCHECK)
 	r.GET("/health", middleware.HealthHandler("data"))
+	r.GET("/readyz", middleware.ReadyHandler("data", middleware.RedisReady(rdb), func(ctx context.Context) error { return chConn.Ping(ctx) }))
 
 	// Protected endpoints
 	api := r.Group("/api")

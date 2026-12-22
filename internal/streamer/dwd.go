@@ -103,8 +103,31 @@ func (j *DWDJob) Run(ctx context.Context) {
 			continue
 		}
 
+		// Commit visitor state only AFTER the DWD message is durably produced.
+		// Otherwise a write failure + Kafka redelivery would mark the visitor
+		// as returning and lose is_new=1 permanently.
+		j.markVisitorStateFromResult(ctx, result)
 		j.reader.CommitMessages(ctx, msg)
 	}
+}
+
+func (j *DWDJob) markVisitorStateFromResult(ctx context.Context, result string) {
+	var out map[string]any
+	if json.Unmarshal([]byte(result), &out) != nil {
+		return
+	}
+	if isNew, _ := out["is_new"].(float64); isNew != 1 {
+		return
+	}
+	udid, _ := out["udid"].(string)
+	if udid == "" {
+		return
+	}
+	ts := parseInt64Value(out["ts"])
+	if ts <= 0 {
+		ts = time.Now().UnixMilli()
+	}
+	_ = j.markVisitorDate(ctx, udid, FormatDate(ts))
 }
 
 func (j *DWDJob) Stop() {
@@ -131,7 +154,7 @@ func (j *DWDJob) process(ctx context.Context, raw []byte) (string, error) {
 
 	// New/old visitor detection via Redis. A state failure must surface so
 	// the caller leaves the Kafka offset uncommitted for redelivery.
-	isNew, err := j.checkNewVisitor(ctx, udid, obj)
+	isNew, err := j.checkNewVisitorRead(ctx, udid, obj)
 	if err != nil {
 		return "", err
 	}
@@ -181,37 +204,52 @@ func extractReferer(obj map[string]any) string {
 // returns errVisitorState so the caller can redeliver; fail-open here used
 // to mark every visitor as new during an outage and inflate PV/UV reports.
 func (j *DWDJob) checkNewVisitor(ctx context.Context, udid string, obj map[string]any) (int, error) {
+	isNew, err := j.checkNewVisitorRead(ctx, udid, obj)
+	if err != nil || isNew != 1 || udid == "" {
+		return isNew, err
+	}
+	ts := parseInt64Value(obj["ts"])
+	if ts <= 0 {
+		ts = time.Now().UnixMilli()
+	}
+	if err := j.markVisitorDate(ctx, udid, FormatDate(ts)); err != nil {
+		return 0, err
+	}
+	return 1, nil
+}
+
+// checkNewVisitorRead only reads Redis state; the caller commits state after
+// the downstream Kafka write succeeds (at-least-once safety).
+func (j *DWDJob) checkNewVisitorRead(ctx context.Context, udid string, obj map[string]any) (int, error) {
 	if udid == "" {
 		return 1, nil
 	}
-
 	ts := parseInt64Value(obj["ts"])
 	if ts <= 0 {
 		ts = time.Now().UnixMilli()
 	}
 	currentDate := FormatDate(ts)
 	redisKey := constant.RedisKey("streamer:visitor:" + udid)
-
-	visitorTTL := 30 * 24 * time.Hour // 30 days TTL to prevent Redis unbounded growth
-
 	stored, err := j.rdb.Get(ctx, redisKey).Result()
 	switch {
 	case err == redis.Nil:
-		if err := j.rdb.Set(ctx, redisKey, currentDate, visitorTTL).Err(); err != nil {
-			return 0, fmt.Errorf("%w: set first visit: %v", errVisitorState, err)
-		}
 		return 1, nil
 	case err != nil:
 		return 0, fmt.Errorf("%w: get visitor: %v", errVisitorState, err)
 	}
-
 	if strings.EqualFold(stored, currentDate) {
-		return 0, nil // returning visitor
-	}
-
-	// Different day => new visitor, update state
-	if err := j.rdb.Set(ctx, redisKey, currentDate, visitorTTL).Err(); err != nil {
-		return 0, fmt.Errorf("%w: set visitor: %v", errVisitorState, err)
+		return 0, nil
 	}
 	return 1, nil
+}
+
+func (j *DWDJob) markVisitorDate(ctx context.Context, udid, currentDate string) error {
+	if udid == "" {
+		return nil
+	}
+	visitorTTL := 30 * 24 * time.Hour
+	if err := j.rdb.Set(ctx, constant.RedisKey("streamer:visitor:"+udid), currentDate, visitorTTL).Err(); err != nil {
+		return fmt.Errorf("%w: set visitor: %v", errVisitorState, err)
+	}
+	return nil
 }

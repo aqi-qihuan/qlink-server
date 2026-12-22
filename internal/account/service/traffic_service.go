@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	accountconfig "github.com/aqi/qlink-server/internal/account/config"
 	accountmodel "github.com/aqi/qlink-server/internal/account/model"
 	"github.com/aqi/qlink-server/internal/account/request"
 	"github.com/aqi/qlink-server/internal/common/constant"
@@ -178,7 +179,7 @@ func (s *TrafficService) Reduce(req *request.UseTrafficRequest) error {
 			BizId:            fmt.Sprintf("%d", taskID),
 			AccountNo:        accountNo,
 		}
-		if err := s.rmq.PublishJSON("traffic.event.exchange", "traffic.release.delay.routing.key", eventMsg); err != nil {
+		if err := s.rmq.PublishJSON("traffic.event.exchange", accountconfig.RoutingKeyReleaseDelay5m, eventMsg); err != nil {
 			log.Printf("[MQ] publish TRAFFIC_USED delay error: %v", err)
 		}
 	}

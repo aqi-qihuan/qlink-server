@@ -33,6 +33,7 @@ func main() {
 	}
 	aiHandler := handler.NewAIHandler(cm)
 
+	gin.SetMode(gin.ReleaseMode)
 	r := gin.Default()
 	r.SetTrustedProxies([]string{"127.0.0.1", "::1", "172.17.0.0/16", "172.21.0.0/16"})
 	r.Use(telemetry.HTTPMiddleware(serviceName))
@@ -41,6 +42,7 @@ func main() {
 
 	// Health check (Docker HEALTHCHECK)
 	r.GET("/health", middleware.HealthHandler("ai"))
+	r.GET("/readyz", middleware.ReadyHandler("ai"))
 
 	api := r.Group("/api")
 	{

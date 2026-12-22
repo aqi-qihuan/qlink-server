@@ -3,6 +3,7 @@ package middleware
 import (
 	"crypto/subtle"
 	"fmt"
+	"net/http"
 	"os"
 
 	"github.com/aqi/qlink-server/internal/common/response"
@@ -10,6 +11,7 @@ import (
 )
 
 const defaultRPCToken = "rpc-token-default"
+const codeUnauthorized = 500301
 
 // RpcTokenMiddleware validates the rpc-token header for inter-service calls.
 func RpcTokenMiddleware(expectedToken string) gin.HandlerFunc {
@@ -18,8 +20,9 @@ func RpcTokenMiddleware(expectedToken string) gin.HandlerFunc {
 		// Use constant-time comparison to prevent timing attacks.
 		// Previously used != which short-circuits on first mismatch, allowing
 		// attackers to brute-force the token character by character.
-		if subtle.ConstantTimeCompare([]byte(token), []byte(expectedToken)) != 1 {
-			c.AbortWithStatusJSON(200, response.BuildError("invalid rpc-token"))
+		if expectedToken == "" || expectedToken == defaultRPCToken ||
+			subtle.ConstantTimeCompare([]byte(token), []byte(expectedToken)) != 1 {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, response.BuildCodeAndMsg(codeUnauthorized, "unauthorized"))
 			return
 		}
 		c.Next()

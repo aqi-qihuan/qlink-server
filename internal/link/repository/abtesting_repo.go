@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"math/rand"
@@ -137,26 +138,25 @@ func (r *ABTestRepo) SelectVariant(variants []model.ABTestVariantDO, sessionID s
 		return variants[0]
 	}
 
-	// Deterministic selection based on session
-	seed := int64(0)
-	for _, c := range sessionID {
-		seed += int64(c)
-	}
+	// Deterministic high-entropy selection from the full SHA-256 digest.
+	// Summing hex character codes collapsed the seed to ~8 bits of entropy.
+	sum := sha256.Sum256([]byte(sessionID))
+	seed := int64(binary.BigEndian.Uint64(sum[:8]))
 	rng := rand.New(rand.NewSource(seed))
 
 	switch trafficSplit {
 	case "equal":
 		return variants[rng.Intn(len(variants))]
-	default: // weighted
-		randVal := rng.Intn(100)
+	default: // weighted, 0.01% granularity
+		randVal := rng.Intn(10000)
 		cum := 0
 		for _, v := range variants {
-			cum += v.Weight
+			cum += v.Weight * 100
 			if randVal < cum {
 				return v
 			}
 		}
-		return variants[0]
+		return variants[len(variants)-1]
 	}
 }
 
@@ -180,7 +180,7 @@ func (r *ABTestRepo) GetClickCounts(ctx context.Context, abTestID int64, variant
 		return result, nil
 	}
 	for _, vid := range variantIDs {
-		key := fmt.Sprintf("%s%d:%d", abTestClickPrefix, abTestID, vid)
+		key := constant.RedisKey(fmt.Sprintf("%s%d:%d", abTestClickPrefix, abTestID, vid))
 		count, err := r.rdb.Get(ctx, key).Int64()
 		if err == nil {
 			result[vid] = count
