@@ -107,6 +107,13 @@ func stripPrefixProxy(prefix string, target string) gin.HandlerFunc {
 	}
 	proxy := httputil.NewSingleHostReverseProxy(remote)
 	proxy.Transport = transport
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		loc := resp.Header.Get("Location")
+		if strings.HasPrefix(loc, "/") && !strings.HasPrefix(loc, "//") && !strings.HasPrefix(loc, prefix+"/") {
+			resp.Header.Set("Location", prefix+loc)
+		}
+		return nil
+	}
 	return func(c *gin.Context) {
 		originalPath := c.Request.URL.Path
 		c.Request.URL.Path = strings.TrimPrefix(originalPath, prefix)

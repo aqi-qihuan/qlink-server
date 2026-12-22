@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 )
@@ -53,7 +55,10 @@ func (a *DingTalkAlerter) sendJSON(payload any) error {
 	if err != nil {
 		return err
 	}
-	resp, err := http.Post(a.webhookURL, "application/json", bytes.NewReader(data))
+	if !validWebhookURL(a.webhookURL) {
+		return fmt.Errorf("invalid webhook URL")
+	}
+	resp, err := webhookClient.Post(a.webhookURL, "application/json", bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("dingtalk webhook error: %w", err)
 	}
@@ -79,7 +84,10 @@ func (a *SlackAlerter) Send(title, content string) error {
 		"text": fmt.Sprintf("*%s*\n%s\n_%s_", title, content, time.Now().Format("2006-01-02 15:04:05")),
 	}
 	data, _ := json.Marshal(msg)
-	resp, err := http.Post(a.webhookURL, "application/json", bytes.NewReader(data))
+	if !validWebhookURL(a.webhookURL) {
+		return fmt.Errorf("invalid webhook URL")
+	}
+	resp, err := webhookClient.Post(a.webhookURL, "application/json", bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("slack webhook error: %w", err)
 	}
@@ -107,7 +115,10 @@ func (a *GenericWebhookAlerter) Send(title, content string) error {
 		"timestamp": time.Now().Unix(),
 	}
 	data, _ := json.Marshal(msg)
-	resp, err := http.Post(a.webhookURL, "application/json", bytes.NewReader(data))
+	if !validWebhookURL(a.webhookURL) {
+		return fmt.Errorf("invalid webhook URL")
+	}
+	resp, err := webhookClient.Post(a.webhookURL, "application/json", bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("webhook error: %w", err)
 	}
@@ -138,4 +149,25 @@ func NewAlerter() Alerter {
 	default:
 		return NewLogAlerter()
 	}
+}
+
+var webhookClient = &http.Client{
+	Timeout: 5 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+func validWebhookURL(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	if ip := net.ParseIP(u.Hostname()); ip != nil && (ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast()) {
+		return false
+	}
+	return true
 }

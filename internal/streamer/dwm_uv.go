@@ -3,6 +3,7 @@ package streamer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -66,9 +67,14 @@ func (j *DWMUVJob) Run(ctx context.Context) {
 
 		isUnique, currentDate, udid, err := j.checkUniqueVisitorRead(ctx, msg.Value)
 		if err != nil {
-			log.Printf("[DWM-UV] check error: %v", err)
-			// Do NOT commit on check failure (e.g. Redis down) — re-deliver.
-			time.Sleep(time.Second)
+			if errors.Is(err, errVisitorState) {
+				log.Printf("[DWM-UV] transient state error: %v", err)
+				time.Sleep(time.Second)
+				continue
+			}
+			// Permanent parse error: commit so one poison message cannot block the partition.
+			log.Printf("[DWM-UV] skip invalid message: %v", err)
+			j.reader.CommitMessages(ctx, msg)
 			continue
 		}
 

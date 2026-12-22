@@ -51,7 +51,7 @@ func main() {
 	rabbitURL := getEnv("RABBITMQ_URL", "")
 
 	// Shop DB
-	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/aqicloud_shop?charset=utf8mb4&parseTime=True&loc=Local",
+	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/aqicloud_shop?charset=utf8mb4&parseTime=True&loc=Local&timeout=5s&readTimeout=30s&writeTimeout=30s",
 		mysqlUser, mysqlPwd, mysqlHost, mysqlPort)
 	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
 	if err != nil {

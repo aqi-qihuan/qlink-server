@@ -24,7 +24,7 @@ func NewVisitStatsService(conn driver.Conn, rdb *redis.Client) *VisitStatsServic
 
 // PageRecord returns paginated visit records.
 func (s *VisitStatsService) PageRecord(ctx context.Context, accountNo int64, code string, page, size int) (*vo.VisitRecordPageVO, error) {
-	if page*size > 1000 {
+	if page <= 0 || size <= 0 || page > 1000 || size > 100 || int64(page)*int64(size) > 1000 {
 		return nil, fmt.Errorf("query limit exceeded")
 	}
 
@@ -122,7 +122,7 @@ func (s *VisitStatsService) Trend(ctx context.Context, accountNo int64, code, tr
 	case "MINUTE":
 		// Keep start_time bare on the left of the comparison: wrapping it in
 		// toYYYYMMDDhhmmss() prevented ClickHouse from pruning day partitions.
-		query = `SELECT toString(toMinute(start_time)) AS dt,
+		query = `SELECT toString(toStartOfMinute(start_time)) AS dt,
 				 toInt64(sum(if(is_new = 1, uv, 0))) AS new_uv, toInt64(sum(uv)) AS uv_count,
 				 toInt64(sum(pv)) AS pv_count, toInt64(count(DISTINCT ip)) AS ip_count
 				 FROM visit_stats FINAL WHERE account_no = $1 AND code = $2
@@ -131,7 +131,7 @@ func (s *VisitStatsService) Trend(ctx context.Context, accountNo int64, code, tr
 				 GROUP BY dt ORDER BY dt ASC`
 		args = []any{accountNo, code, startTime, endTime}
 	case "WEEK":
-		query = `SELECT concat(toString(toYear(start_time)), toString(toISOWeek(start_time))) AS dt,
+		query = `SELECT concat(toString(toISOYear(start_time)), toString(toISOWeek(start_time))) AS dt,
 				 toInt64(sum(if(is_new = 1, uv, 0))) AS new_uv, toInt64(sum(uv)) AS uv_count,
 				 toInt64(sum(pv)) AS pv_count, toInt64(count(DISTINCT ip)) AS ip_count
 				 FROM visit_stats FINAL WHERE account_no = $1 AND code = $2

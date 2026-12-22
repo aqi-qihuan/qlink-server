@@ -198,6 +198,9 @@ func (r *RabbitMQ) Consume(queueName, consumerTag string, handler func([]byte) e
 	if err := r.declareRetryTopology(queueName); err != nil {
 		return err
 	}
+	if err := r.channel.Qos(100, 0, false); err != nil {
+		return fmt.Errorf("consume qos failed: %w", err)
+	}
 	msgs, err := r.channel.Consume(queueName, consumerTag, false, false, false, false, nil)
 	if err != nil {
 		return fmt.Errorf("consume failed: %w", err)

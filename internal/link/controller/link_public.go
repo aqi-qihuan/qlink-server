@@ -62,8 +62,8 @@ func (ctrl *LinkPublicController) VerifyPassword(c *gin.Context) {
 		response.JSON(c, response.BuildCodeAndMsg(1, "short link expired"))
 		return
 	}
-	if link.State == "LOCK" {
-		response.JSON(c, response.BuildCodeAndMsg(1, "short link is locked"))
+	if link.State == "LOCK" || link.State == "INACTIVE" {
+		response.JSON(c, response.BuildCodeAndMsg(1, "short link is unavailable"))
 		return
 	}
 
@@ -103,6 +103,10 @@ func (ctrl *LinkPublicController) Preview(c *gin.Context) {
 			// async create is in flight; treat it as not found, same as del=1.
 			if cached[negativeCacheField] == "1" || cached["del"] == "1" {
 				c.JSON(http.StatusNotFound, gin.H{"code": 1, "message": "short link not found"})
+				return
+			}
+			if cached["state"] == "LOCK" || cached["state"] == "INACTIVE" {
+				c.JSON(http.StatusGone, gin.H{"code": 1, "message": "short link is unavailable"})
 				return
 			}
 			if isExpiredUnix(cached["expired"]) {
@@ -150,6 +154,10 @@ func (ctrl *LinkPublicController) Preview(c *gin.Context) {
 	}
 	if link.Expired != nil && link.Expired.Before(time.Now()) {
 		c.JSON(http.StatusGone, gin.H{"code": 1, "message": "short link expired"})
+		return
+	}
+	if link.Del == 1 || link.State == "LOCK" || link.State == "INACTIVE" {
+		c.JSON(http.StatusGone, gin.H{"code": 1, "message": "short link is unavailable"})
 		return
 	}
 

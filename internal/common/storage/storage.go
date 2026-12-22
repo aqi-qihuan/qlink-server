@@ -89,6 +89,7 @@ type RustFSStorage struct {
 	secretKey   string
 	client      *http.Client
 	once        sync.Once
+	retryMu     sync.Mutex
 	bucketErr   error
 	endpointErr error
 }
@@ -182,12 +183,15 @@ func (s *RustFSStorage) Upload(objectKey string, reader io.Reader, contentType s
 		return "", s.endpointErr
 	}
 	// Retry bucket init if the startup attempt failed (e.g. RustFS started late).
+	s.retryMu.Lock()
 	if s.bucketErr != nil {
 		s.once = sync.Once{}
 		s.initBucket()
-		if s.bucketErr != nil {
-			return "", fmt.Errorf("rustfs bucket unavailable: %w", s.bucketErr)
-		}
+	}
+	err := s.bucketErr
+	s.retryMu.Unlock()
+	if err != nil {
+		return "", fmt.Errorf("rustfs bucket unavailable: %w", err)
 	}
 
 	data, err := io.ReadAll(reader)

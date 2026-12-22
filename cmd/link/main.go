@@ -58,9 +58,9 @@ func main() {
 	rpcToken := getEnv("RPC_TOKEN", "rpc-token-default")
 
 	// Connect to 3 MySQL datasources (sharded)
-	dsn0 := fmt.Sprintf("%s:%s@tcp(%s:%s)/aqicloud_link_0?charset=utf8mb4&parseTime=True&loc=Local", mysqlUser, mysqlPwd, mysqlHost, mysqlPort)
-	dsn1 := fmt.Sprintf("%s:%s@tcp(%s:%s)/aqicloud_link_1?charset=utf8mb4&parseTime=True&loc=Local", mysqlUser, mysqlPwd, mysqlHost, mysqlPort)
-	dsnA := fmt.Sprintf("%s:%s@tcp(%s:%s)/aqicloud_link_a?charset=utf8mb4&parseTime=True&loc=Local", mysqlUser, mysqlPwd, mysqlHost, mysqlPort)
+	dsn0 := fmt.Sprintf("%s:%s@tcp(%s:%s)/aqicloud_link_0?charset=utf8mb4&parseTime=True&loc=Local&timeout=5s&readTimeout=30s&writeTimeout=30s", mysqlUser, mysqlPwd, mysqlHost, mysqlPort)
+	dsn1 := fmt.Sprintf("%s:%s@tcp(%s:%s)/aqicloud_link_1?charset=utf8mb4&parseTime=True&loc=Local&timeout=5s&readTimeout=30s&writeTimeout=30s", mysqlUser, mysqlPwd, mysqlHost, mysqlPort)
+	dsnA := fmt.Sprintf("%s:%s@tcp(%s:%s)/aqicloud_link_a?charset=utf8mb4&parseTime=True&loc=Local&timeout=5s&readTimeout=30s&writeTimeout=30s", mysqlUser, mysqlPwd, mysqlHost, mysqlPort)
 
 	db0, err := gorm.Open(mysql.Open(dsn0), &gorm.Config{})
 	if err != nil {
@@ -140,6 +140,7 @@ func main() {
 	linkGroupCtrl := controller.NewLinkGroupController(dbs[:2]) // ds0, ds1 only
 	domainCtrl := controller.NewDomainController(db0, opLogSvc)
 	abTestCtrl := controller.NewABTestController(db0, rdb, dbs...)
+	defer kafka.Close()
 	linkApiCtrl := controller.NewLinkApiController(dbs, kafka, rdb)
 	linkApiCtrl.SetABTestService(abTestService)
 	linkPublicCtrl := controller.NewLinkPublicController(dbs, rdb)
@@ -162,7 +163,7 @@ func main() {
 	r.GET("/readyz", middleware.ReadyHandler("link", middleware.GormReady(db0), middleware.RedisReady(rdb), middleware.RabbitReady(rmq)))
 
 	// Short link redirect (hot path, no auth)
-	r.GET("/:shortLinkCode", linkApiCtrl.Dispatch)
+	r.GET("/:shortLinkCode", middleware.RedisRateLimiterWithPrefix(rdb, "ratelimit:dispatch:", 100, time.Second), linkApiCtrl.Dispatch)
 
 	// Preview page (public)
 	r.GET("/preview/:code", linkPublicCtrl.Preview)
@@ -257,6 +258,7 @@ func main() {
 
 	// Scheduler: expire old links, reconcile the dual-written tables.
 	sched := scheduler.New()
+	sched.SetRedis(rdb)
 	sched.Register(&scheduler.Task{
 		Name:     "expiredLinkCleanup",
 		Interval: 1 * time.Hour,

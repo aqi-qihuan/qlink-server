@@ -1,9 +1,13 @@
 package scheduler
 
 import (
+	"context"
 	"log"
 	"sync"
 	"time"
+
+	"github.com/aqi/qlink-server/internal/common/constant"
+	"github.com/redis/go-redis/v9"
 )
 
 // Task is a named scheduled job (replaces XXL-JOB handler).
@@ -19,7 +23,11 @@ type Scheduler struct {
 	tasks   []*Task
 	running bool
 	stopCh  chan struct{}
+	rdb     *redis.Client
 }
+
+// SetRedis enables cross-instance locking for scheduled tasks.
+func (s *Scheduler) SetRedis(rdb *redis.Client) { s.rdb = rdb }
 
 // New creates a new Scheduler.
 func New() *Scheduler {
@@ -80,6 +88,19 @@ func (s *Scheduler) runTask(task *Task) {
 						log.Printf("[Scheduler] task %s panicked: %v", task.Name, r)
 					}
 				}()
+				if s.rdb != nil {
+					lockKey := constant.RedisKey("lock:sched:" + task.Name)
+					ttl := time.Duration(int(task.Interval.Seconds())+5) * time.Second
+					ok, err := s.rdb.SetNX(context.Background(), lockKey, "1", ttl).Result()
+					if err != nil {
+						log.Printf("[Scheduler] lock %s failed: %v", task.Name, err)
+						return
+					}
+					if !ok {
+						return // another instance is running this task
+					}
+					defer s.rdb.Del(context.Background(), lockKey)
+				}
 				start := time.Now()
 				task.Handler()
 				elapsed := time.Since(start)

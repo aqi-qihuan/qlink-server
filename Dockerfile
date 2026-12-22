@@ -33,7 +33,7 @@ ENV GOARCH=amd64
 ENV GOFLAGS="-trimpath -tags=netgo"
 
 # 统一 ldflags
-ARG LDFLAGS="-s -w -X main.version=${BUILD_VERSION} -X main.buildTime=${BUILD_TIME} -X main.gitCommit=${GIT_COMMIT}"
+ARG LDFLAGS="-s -w -X github.com/aqi/qlink-server/internal/common/middleware.Version=${BUILD_VERSION} -X github.com/aqi/qlink-server/internal/common/middleware.BuildTime=${BUILD_TIME} -X github.com/aqi/qlink-server/internal/common/middleware.GitCommit=${GIT_COMMIT}"
 
 RUN go build -ldflags="${LDFLAGS}" -o /out/gateway  ./cmd/gateway/  && \
     go build -ldflags="${LDFLAGS}" -o /out/account   ./cmd/account/   && \

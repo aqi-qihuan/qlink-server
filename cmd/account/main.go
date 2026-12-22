@@ -56,7 +56,7 @@ func main() {
 	storageType := getEnv("STORAGE_TYPE", "local") // "local" or "rustfs"
 
 	// Account DB
-	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/aqicloud_account?charset=utf8mb4&parseTime=True&loc=Local",
+	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/aqicloud_account?charset=utf8mb4&parseTime=True&loc=Local&timeout=5s&readTimeout=30s&writeTimeout=30s",
 		mysqlUser, mysqlPwd, mysqlHost, mysqlPort)
 	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
 	if err != nil {
@@ -122,6 +122,7 @@ func main() {
 	// Scheduler (replaces XXL-JOB). Tasks are registered below after all
 	// dependencies (including storage) are ready, then started once.
 	sched := scheduler.New()
+	sched.SetRedis(rdb)
 	sched.Register(&scheduler.Task{
 		Name:     "trafficExpiredHandler",
 		Interval: 1 * time.Hour,

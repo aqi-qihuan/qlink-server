@@ -97,8 +97,14 @@ func (s *VisitStatsService) GetDashboard(ctx context.Context, accountNo int64, c
 	}
 
 	// Daily trend (last 7 days within range for chart)
-	trendStart := time.Now().AddDate(0, 0, -7).Format("20060102")
+	trendStart := startTime
+	if trendStart == "" {
+		trendStart = time.Now().AddDate(0, 0, -7).Format("20060102")
+	}
 	trendEnd := endTime
+	if trendEnd == "" {
+		trendEnd = time.Now().Format("20060102")
+	}
 	trendArgs := []any{accountNo, trendStart, trendEnd}
 	trendFilter := ""
 	if code != "" {
@@ -144,6 +150,7 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 		endTime = time.Now().Format("20060102")
 	}
 
+	analysisErr := false
 	// The analysis endpoint issues 7 serial ClickHouse queries. Cache the
 	// assembled result briefly so repeat dashboard loads stay cheap.
 	cacheKey := constant.RedisKey(fmt.Sprintf("data:analysis:%d:%s:%s:%s", accountNo, code, startTime, endTime))
@@ -175,7 +182,10 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 		 AND toYYYYMMDD(start_time) BETWEEN $3 AND $4
 		 GROUP BY referer ORDER BY pv_count DESC LIMIT 10`,
 		accountNo, code, startTime, endTime)
-	if err == nil {
+	if err != nil {
+		return nil, fmt.Errorf("analysis referer query: %w", err)
+	}
+	{
 		defer refRows.Close()
 		for refRows.Next() {
 			var r vo.RefererItemVO
@@ -193,7 +203,9 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 		 AND toYYYYMMDD(start_time) BETWEEN $3 AND $4
 		 GROUP BY province, city ORDER BY pv_count DESC`,
 		accountNo, code, startTime, endTime)
-	if err == nil {
+	if err != nil {
+		analysisErr = true
+	} else {
 		defer regRows.Close()
 		for regRows.Next() {
 			var r vo.RegionDayVO
@@ -211,7 +223,9 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 		 AND toYYYYMMDD(start_time) BETWEEN $3 AND $4
 		 GROUP BY device_type ORDER BY pv_count DESC`,
 		accountNo, code, startTime, endTime)
-	if err == nil {
+	if err != nil {
+		analysisErr = true
+	} else {
 		defer devRows.Close()
 		for devRows.Next() {
 			var d vo.DeviceItemVO
@@ -230,7 +244,9 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 		 AND toYYYYMMDD(start_time) BETWEEN $3 AND $4
 		 GROUP BY os ORDER BY pv_count DESC`,
 		accountNo, code, startTime, endTime)
-	if err == nil {
+	if err != nil {
+		analysisErr = true
+	} else {
 		defer osRows.Close()
 		for osRows.Next() {
 			var o vo.DeviceItemVO
@@ -249,7 +265,9 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 		 AND toYYYYMMDD(start_time) BETWEEN $3 AND $4
 		 GROUP BY browser_name ORDER BY pv_count DESC`,
 		accountNo, code, startTime, endTime)
-	if err == nil {
+	if err != nil {
+		analysisErr = true
+	} else {
 		defer brRows.Close()
 		for brRows.Next() {
 			var b vo.DeviceItemVO
@@ -270,7 +288,9 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 		 AND toYYYYMMDD(start_time) BETWEEN $3 AND $4
 		 GROUP BY dt ORDER BY dt ASC`,
 		accountNo, code, startTime, endTime)
-	if err == nil {
+	if err != nil {
+		analysisErr = true
+	} else {
 		defer trendRows.Close()
 		for trendRows.Next() {
 			var t vo.VisitTrendVO
@@ -281,6 +301,9 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 		}
 	}
 
+	if analysisErr {
+		return nil, fmt.Errorf("analysis query failed")
+	}
 	if s.rdb != nil {
 		if data, err := json.Marshal(a); err == nil {
 			s.rdb.Set(ctx, cacheKey, string(data), dashboardCacheTTL)

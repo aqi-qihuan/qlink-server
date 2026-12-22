@@ -452,23 +452,23 @@ func (ctrl *ShortLinkController) Status(c *gin.Context) {
 		response.JSON(c, response.BuildError("update failed: "+result.Error.Error()))
 		return
 	}
-	// Check if the row actually exists
-	var exists int
-	if err := ctrl.dbs[dbIdx].Raw("SELECT 1 FROM "+tableName+" WHERE code = ? AND account_no = ? AND del = 0 LIMIT 1", req.Code, loginUser.AccountNo).Scan(&exists).Error; err != nil {
-		response.JSON(c, response.BuildError("query failed"))
-		return
-	}
-	if exists == 0 {
+	// Derive group_id from the redirect row so omitting groupId cannot leave
+	// the list-side mapping stale until the next reconcile run.
+	var groupID int64
+	if err := ctrl.dbs[dbIdx].Raw("SELECT group_id FROM "+tableName+" WHERE code = ? AND account_no = ? AND del = 0 LIMIT 1", req.Code, loginUser.AccountNo).Scan(&groupID).Error; err != nil {
 		response.JSON(c, response.BuildError("short link not found"))
 		return
 	}
+	if int64(req.GroupID) != 0 {
+		groupID = int64(req.GroupID)
+	}
 
 	// Keep the list-side mapping table in sync with the redirect table.
-	mDbIdx, mTableIdx := sharding.RouteGroupCodeMapping(loginUser.AccountNo, int64(req.GroupID))
+	mDbIdx, mTableIdx := sharding.RouteGroupCodeMapping(loginUser.AccountNo, groupID)
 	mTableName := sharding.GetTableName("group_code_mapping", fmt.Sprintf("%d", mTableIdx))
 	if err := ctrl.dbs[mDbIdx].Exec(
 		"UPDATE "+mTableName+" SET state = ? WHERE code = ? AND account_no = ? AND group_id = ? AND del = 0",
-		req.State, req.Code, loginUser.AccountNo, int64(req.GroupID),
+		req.State, req.Code, loginUser.AccountNo, groupID,
 	).Error; err != nil {
 		log.Printf("[Status] update mapping state failed: %v", err)
 	}
