@@ -185,8 +185,11 @@ func (j *DWDJob) checkNewVisitor(ctx context.Context, udid string, obj map[strin
 		return 1, nil
 	}
 
-	ts, _ := obj["ts"].(float64)
-	currentDate := FormatDate(int64(ts))
+	ts := parseInt64Value(obj["ts"])
+	if ts <= 0 {
+		ts = time.Now().UnixMilli()
+	}
+	currentDate := FormatDate(ts)
 	redisKey := constant.RedisKey("streamer:visitor:" + udid)
 
 	visitorTTL := 30 * 24 * time.Hour // 30 days TTL to prevent Redis unbounded growth

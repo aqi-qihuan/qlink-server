@@ -127,13 +127,13 @@ func (ctrl *LinkGroupController) Update(c *gin.Context) {
 		return
 	}
 	var req request.LinkGroupUpdateRequest
-	if err := c.ShouldBindJSON(&req); err != nil || req.ID == 0 {
+	if err := c.ShouldBindJSON(&req); err != nil || int64(req.ID) == 0 {
 		response.JSON(c, response.BuildError("id and title are required"))
 		return
 	}
 	db := ctrl.getDB(loginUser.AccountNo)
 	result := db.Model(&model.LinkGroupDO{}).
-		Where("id = ? AND account_no = ?", req.ID, loginUser.AccountNo).
+		Where("id = ? AND account_no = ?", int64(req.ID), loginUser.AccountNo).
 		Update("title", req.Title)
 	if result.RowsAffected == 0 {
 		response.JSON(c, response.BuildResult(enums.GROUP_NOT_EXIST))

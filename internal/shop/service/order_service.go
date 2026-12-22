@@ -20,6 +20,44 @@ import (
 	"gorm.io/gorm"
 )
 
+// BuildOrderPayContent produces the JSON payload expected by
+// TrafficService.handleOrderPay from the persisted order and product.
+// The event envelope carries only BizId/AccountNo, so without this content
+// the traffic/grant consumer fails with "unexpected end of JSON input".
+func BuildOrderPayContent(db *gorm.DB, outTradeNo string) (string, error) {
+	if db == nil {
+		return "", fmt.Errorf("db is nil")
+	}
+	for _, tbl := range []string{"product_order_0", "product_order_1"} {
+		var order shopdb.ProductOrderDO
+		if err := db.Table(tbl).Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
+			continue
+		}
+		var prod shopdb.ProductDO
+		if err := db.Table("product").Where("id = ?", order.ProductID).First(&prod).Error; err != nil {
+			if order.ProductSnapshot == "" || json.Unmarshal([]byte(order.ProductSnapshot), &prod) != nil {
+				return "", fmt.Errorf("load product %d for order %s: %w", order.ProductID, outTradeNo, err)
+			}
+		}
+		if prod.ID == 0 {
+			prod.ID = order.ProductID
+		}
+		content := map[string]any{
+			"outTradeNo": order.OutTradeNo,
+			"buyNum":     order.BuyNum,
+			"product": map[string]any{
+				"dayTimes": prod.DayTimes,
+				"validDay": prod.ValidDay,
+				"level":    prod.Level,
+				"id":       prod.ID,
+			},
+		}
+		b, err := json.Marshal(content)
+		return string(b), err
+	}
+	return "", fmt.Errorf("order %s not found", outTradeNo)
+}
+
 const orderPayTimeoutMills = 1800000 // 30 minutes
 
 type OrderService struct {
@@ -237,11 +275,16 @@ func (s *OrderService) closeProductOrder(eventMsg *model.EventMessage) error {
 			log.Printf("[MQ] order already paid (status=%s), marked as PAY: %s", status, eventMsg.BizId)
 			// Send to traffic queue via topic exchange (fans out to both update and traffic queues)
 			if s.rmq != nil {
+				content, err := BuildOrderPayContent(s.db, eventMsg.BizId)
+				if err != nil {
+					return fmt.Errorf("close order %s: build pay content failed: %w", eventMsg.BizId, err)
+				}
 				trafficMsg := model.EventMessage{
 					MessageId:        util.GenerateUUID(),
 					EventMessageType: string(enums.PRODUCT_ORDER_PAY),
 					BizId:            eventMsg.BizId,
 					AccountNo:        order.AccountNo,
+					Content:          content,
 				}
 				if err := s.rmq.PublishJSON("order.event.exchange", "order.update.traffic.routing.key", trafficMsg); err != nil {
 					return fmt.Errorf("close order %s: publish pay event failed: %w", eventMsg.BizId, err)

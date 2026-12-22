@@ -14,9 +14,9 @@ type ABTestController struct {
 	svc *service.ABTestService
 }
 
-func NewABTestController(db *gorm.DB, rdb *redis.Client) *ABTestController {
+func NewABTestController(db *gorm.DB, rdb *redis.Client, dbs ...*gorm.DB) *ABTestController {
 	return &ABTestController{
-		svc: service.NewABTestService(db, rdb),
+		svc: service.NewABTestService(db, rdb, dbs...),
 	}
 }
 
@@ -66,7 +66,7 @@ func (ctrl *ABTestController) Detail(c *gin.Context) {
 		response.JSON(c, response.BuildError("invalid request body: "+err.Error()))
 		return
 	}
-	resp := ctrl.svc.Get(req.ID, loginUser.AccountNo)
+	resp := ctrl.svc.Get(int64(req.ID), loginUser.AccountNo)
 	response.JSON(c, resp)
 }
 
@@ -85,7 +85,7 @@ func (ctrl *ABTestController) Update(c *gin.Context) {
 		response.JSON(c, response.BuildError("invalid request body: "+err.Error()))
 		return
 	}
-	resp := ctrl.svc.Update(req.ID, loginUser.AccountNo, &req.UpdateABTestRequest)
+	resp := ctrl.svc.Update(int64(req.ID), loginUser.AccountNo, &req.UpdateABTestRequest)
 	response.JSON(c, resp)
 }
 
@@ -104,7 +104,7 @@ func (ctrl *ABTestController) Start(c *gin.Context) {
 		response.JSON(c, response.BuildError("invalid request body: "+err.Error()))
 		return
 	}
-	resp := ctrl.svc.Start(req.ID, loginUser.AccountNo, &req.StartABTestRequest)
+	resp := ctrl.svc.Start(int64(req.ID), loginUser.AccountNo, &req.StartABTestRequest)
 	response.JSON(c, resp)
 }
 
@@ -123,7 +123,7 @@ func (ctrl *ABTestController) Stop(c *gin.Context) {
 		response.JSON(c, response.BuildError("invalid request body: "+err.Error()))
 		return
 	}
-	resp := ctrl.svc.Stop(req.ID, loginUser.AccountNo, &req.StopABTestRequest)
+	resp := ctrl.svc.Stop(int64(req.ID), loginUser.AccountNo, &req.StopABTestRequest)
 	response.JSON(c, resp)
 }
 
@@ -141,7 +141,7 @@ func (ctrl *ABTestController) Delete(c *gin.Context) {
 		response.JSON(c, response.BuildError("invalid request body: "+err.Error()))
 		return
 	}
-	resp := ctrl.svc.Delete(req.ID, loginUser.AccountNo)
+	resp := ctrl.svc.Delete(int64(req.ID), loginUser.AccountNo)
 	response.JSON(c, resp)
 }
 
@@ -159,6 +159,6 @@ func (ctrl *ABTestController) Statistics(c *gin.Context) {
 		response.JSON(c, response.BuildError("invalid request body: "+err.Error()))
 		return
 	}
-	resp := ctrl.svc.Statistics(req.ID, loginUser.AccountNo)
+	resp := ctrl.svc.Statistics(int64(req.ID), loginUser.AccountNo)
 	response.JSON(c, resp)
 }

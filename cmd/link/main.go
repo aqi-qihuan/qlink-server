@@ -127,7 +127,7 @@ func main() {
 	}
 
 	// AB Test service (uses ds0, non-sharded)
-	abTestService := service.NewABTestService(db0, rdb)
+	abTestService := service.NewABTestService(db0, rdb, dbs...)
 
 	// Operation log service (ds0 only, non-sharded audit trail)
 	opLogSvc := service.NewOperationLogService(db0)
@@ -139,7 +139,7 @@ func main() {
 	shortLinkCtrl := controller.NewShortLinkController(dbs, rdb, rmq, kafka, opLogSvc)
 	linkGroupCtrl := controller.NewLinkGroupController(dbs[:2]) // ds0, ds1 only
 	domainCtrl := controller.NewDomainController(db0, opLogSvc)
-	abTestCtrl := controller.NewABTestController(db0, rdb)
+	abTestCtrl := controller.NewABTestController(db0, rdb, dbs...)
 	linkApiCtrl := controller.NewLinkApiController(dbs, kafka, rdb)
 	linkApiCtrl.SetABTestService(abTestService)
 	linkPublicCtrl := controller.NewLinkPublicController(dbs, rdb)
@@ -151,6 +151,7 @@ func main() {
 
 	// Gin router
 	r := gin.Default()
+	r.SetTrustedProxies([]string{"127.0.0.1", "::1", "172.17.0.0/16", "172.21.0.0/16"})
 	r.Use(telemetry.HTTPMiddleware(serviceName))
 	r.GET("/metrics", telemetry.MetricsHandler())
 	r.Use(middleware.CorsMiddleware())

@@ -7,6 +7,6 @@ type LinkGroupAddRequest struct {
 
 // LinkGroupUpdateRequest is the request body for updating a link group.
 type LinkGroupUpdateRequest struct {
-	ID    int64  `json:"id"`
-	Title string `json:"title"`
+	ID    FlexInt64 `json:"id"`
+	Title string    `json:"title"`
 }

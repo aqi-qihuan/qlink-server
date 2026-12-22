@@ -1,8 +1,8 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/csv"
-	"fmt"
 
 	"github.com/aqi/qlink-server/internal/common/enums"
 	"github.com/aqi/qlink-server/internal/common/interceptor"
@@ -236,21 +236,20 @@ func (ctrl *VisitStatsController) ExportCSV(c *gin.Context) {
 		return
 	}
 
-	// Write CSV response
-	filename := fmt.Sprintf("visit_stats_%s_%s.csv", req.Code, req.StartTime)
-	c.Header("Content-Type", "text/csv; charset=utf-8")
-	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	c.Header("Transfer-Encoding", "chunked")
-
-	// Write BOM for Excel compatibility
-	c.Writer.Write([]byte{0xEF, 0xBB, 0xBF})
-
-	writer := csv.NewWriter(c.Writer)
-	writer.Write(header)
+	// Return JSON-wrapped CSV so the frontend {code,data,msg} contract works.
+	var buf bytes.Buffer
+	buf.Write([]byte{0xEF, 0xBB, 0xBF}) // BOM for Excel compatibility
+	writer := csv.NewWriter(&buf)
+	_ = writer.Write(header)
 	for _, row := range data {
-		writer.Write(row)
+		_ = writer.Write(row)
 	}
 	writer.Flush()
+	if err := writer.Error(); err != nil {
+		response.JSON(c, response.BuildError("export csv failed: "+err.Error()))
+		return
+	}
+	response.JSON(c, response.BuildSuccessData(buf.String()))
 }
 
 // Geo handles POST /api/visit_stats/v1/geo.

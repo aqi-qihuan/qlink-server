@@ -168,7 +168,7 @@ func (ctrl *DomainController) Update(c *gin.Context) {
 		}
 		var dup int64
 		if err := ctrl.db.Model(&model.DomainDO{}).
-			Where("value = ? AND id <> ? AND del = 0", value, req.ID).Count(&dup).Error; err != nil {
+			Where("value = ? AND id <> ? AND del = 0", value, int64(req.ID)).Count(&dup).Error; err != nil {
 			response.JSON(c, response.BuildError("query failed"))
 			return
 		}
@@ -184,14 +184,14 @@ func (ctrl *DomainController) Update(c *gin.Context) {
 	}
 
 	result := ctrl.db.Model(&model.DomainDO{}).
-		Where("id = ? AND del = 0 AND account_no = ?", req.ID, loginUser.AccountNo).Updates(updates)
+		Where("id = ? AND del = 0 AND account_no = ?", int64(req.ID), loginUser.AccountNo).Updates(updates)
 	if result.RowsAffected == 0 {
 		response.JSON(c, response.BuildError("domain not found"))
 		return
 	}
 
 	ctrl.opLog.Record(loginUser.AccountNo, "domain:update", "domain", "", c.ClientIP(), c.GetHeader("User-Agent"),
-		map[string]any{"id": req.ID, "updates": updates})
+		map[string]any{"id": int64(req.ID), "updates": updates})
 
 	response.JSON(c, response.BuildSuccess())
 }
@@ -210,14 +210,14 @@ func (ctrl *DomainController) Delete(c *gin.Context) {
 	}
 
 	result := ctrl.db.Model(&model.DomainDO{}).
-		Where("id = ? AND del = 0 AND account_no = ?", req.ID, loginUser.AccountNo).Update("del", 1)
+		Where("id = ? AND del = 0 AND account_no = ?", int64(req.ID), loginUser.AccountNo).Update("del", 1)
 	if result.RowsAffected == 0 {
 		response.JSON(c, response.BuildError("domain not found"))
 		return
 	}
 
 	ctrl.opLog.Record(loginUser.AccountNo, "domain:delete", "domain", "", c.ClientIP(), c.GetHeader("User-Agent"),
-		map[string]any{"id": req.ID})
+		map[string]any{"id": int64(req.ID)})
 
 	response.JSON(c, response.BuildSuccess())
 }
@@ -240,14 +240,14 @@ func (ctrl *DomainController) Status(c *gin.Context) {
 	}
 
 	result := ctrl.db.Model(&model.DomainDO{}).
-		Where("id = ? AND del = 0 AND account_no = ?", req.ID, loginUser.AccountNo).Update("state", req.State)
+		Where("id = ? AND del = 0 AND account_no = ?", int64(req.ID), loginUser.AccountNo).Update("state", req.State)
 	if result.RowsAffected == 0 {
 		response.JSON(c, response.BuildError("domain not found"))
 		return
 	}
 
 	ctrl.opLog.Record(loginUser.AccountNo, "domain:status", "domain", "", c.ClientIP(), c.GetHeader("User-Agent"),
-		map[string]any{"id": req.ID, "state": req.State})
+		map[string]any{"id": int64(req.ID), "state": req.State})
 
 	response.JSON(c, response.BuildSuccess())
 }

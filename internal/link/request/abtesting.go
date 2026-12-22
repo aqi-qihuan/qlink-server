@@ -5,7 +5,7 @@ import "time"
 // CreateABTestRequest create AB test
 type CreateABTestRequest struct {
 	ShortLinkCode string                   `json:"shortLinkCode" binding:"required"`
-	GroupID       int64                    `json:"groupId" binding:"required"`
+	GroupID       FlexInt64                `json:"groupId" binding:"required"`
 	Name          string                   `json:"name" binding:"required"`
 	Description   string                   `json:"description"`
 	TrafficSplit  string                   `json:"trafficSplit"`

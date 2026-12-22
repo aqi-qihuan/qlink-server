@@ -49,6 +49,8 @@ func TestRemoveUrlPrefix(t *testing.T) {
 		{"无前缀", "https://example.com", "https://example.com"},
 		{"空字符串", "", ""},
 		{"多个&号", "123&abc&https://example.com", "abc&https://example.com"},
+		{"裸URL含查询参数", "https://example.com/p?a=1&b=2", "https://example.com/p?a=1&b=2"},
+		{"前缀URL含查询参数", "123456789&https://example.com/p?a=1&b=2", "https://example.com/p?a=1&b=2"},
 	}
 
 	for _, tt := range tests {
@@ -82,5 +84,18 @@ func TestAddUrlPrefixVersion(t *testing.T) {
 			result := AddUrlPrefixVersion(tt.input)
 			assert.Equal(t, tt.expected, result)
 		})
+	}
+}
+
+func TestValidateRedirectURL(t *testing.T) {
+	for _, raw := range []string{"https://example.com/p?a=1&b=2", "http://127.0.0.1:8080/x"} {
+		if err := ValidateRedirectURL(raw); err != nil {
+			t.Fatalf("ValidateRedirectURL(%q) unexpected error: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"", "javascript:alert(1)", "data:text/html,x", "/relative", "https://ok.com\r\nSet-Cookie:x"} {
+		if err := ValidateRedirectURL(raw); err == nil {
+			t.Fatalf("ValidateRedirectURL(%q) should fail", raw)
+		}
 	}
 }

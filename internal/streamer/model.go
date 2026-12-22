@@ -46,7 +46,7 @@ type VisitStats struct {
 	UV          int64
 	StartTime   string
 	EndTime     string
-	VisitTime   int64
+	VisitTime   int64 // ClickHouse ts column: deterministic WindowBucket
 }
 
 // StatsKey is the 9-dimensional composite key for DWS aggregation, plus the

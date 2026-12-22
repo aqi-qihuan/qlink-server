@@ -2,6 +2,6 @@ package request
 
 // ShortLinkDetailRequest is the request body for getting short link detail.
 type ShortLinkDetailRequest struct {
-	GroupID   int64 `json:"groupId"`
-	MappingID int64 `json:"mappingId"`
+	GroupID   FlexInt64 `json:"groupId"`
+	MappingID FlexInt64 `json:"mappingId"`
 }

@@ -8,9 +8,12 @@ import (
 
 	"github.com/aqi/qlink-server/internal/common/constant"
 	"github.com/aqi/qlink-server/internal/common/response"
+	"github.com/aqi/qlink-server/internal/common/util"
 	"github.com/aqi/qlink-server/internal/link/model"
+	linkmodel "github.com/aqi/qlink-server/internal/link/model"
 	"github.com/aqi/qlink-server/internal/link/repository"
 	"github.com/aqi/qlink-server/internal/link/request"
+	"github.com/aqi/qlink-server/internal/link/sharding"
 	"github.com/aqi/qlink-server/internal/link/vo"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
@@ -29,13 +32,35 @@ type abDispatchCache struct {
 type ABTestService struct {
 	repo *repository.ABTestRepo
 	rdb  *redis.Client
+	dbs  []*gorm.DB // short_link sharded datasources for ownership checks
 }
 
-func NewABTestService(db *gorm.DB, rdb *redis.Client) *ABTestService {
+func NewABTestService(db *gorm.DB, rdb *redis.Client, dbs ...*gorm.DB) *ABTestService {
 	return &ABTestService{
 		repo: repository.NewABTestRepo(db, rdb),
 		rdb:  rdb,
+		dbs:  dbs,
 	}
+}
+
+// validateShortLinkOwnership ensures req.ShortLinkCode belongs to accountNo
+// before an AB test can attach to (and override) its redirect target.
+func (s *ABTestService) validateShortLinkOwnership(code string, accountNo int64) error {
+	if !sharding.IsValidShortLinkCode(code) {
+		return errors.New("invalid short link code")
+	}
+	prefix, tableSuffix := sharding.RouteShortLink(code)
+	idx := sharding.GetDBIndexByPrefix(prefix)
+	if idx >= len(s.dbs) || s.dbs[idx] == nil {
+		return errors.New("short link shard unavailable")
+	}
+	var link linkmodel.ShortLinkDO
+	err := s.dbs[idx].Table(sharding.GetTableName("short_link", tableSuffix)).
+		Where("code = ? AND account_no = ? AND del = 0", code, accountNo).First(&link).Error
+	if err != nil {
+		return errors.New("short link not found")
+	}
+	return nil
 }
 
 func (s *ABTestService) activeCacheKey(code string) string {
@@ -57,8 +82,18 @@ func (s *ABTestService) invalidateActiveCache(code string) {
 
 // Create creates an AB test with variants.
 func (s *ABTestService) Create(req *request.CreateABTestRequest, accountNo int64) *response.JsonData {
+	// P0-4: verify the target short link belongs to the current account.
+	if err := s.validateShortLinkOwnership(req.ShortLinkCode, accountNo); err != nil {
+		return response.BuildError(err.Error())
+	}
+	for _, vr := range req.Variants {
+		if err := util.ValidateRedirectURL(vr.TargetURL); err != nil {
+			return response.BuildError("invalid variant target url: " + err.Error())
+		}
+	}
+
 	// Check no active test for this short link
-	existing, _ := s.repo.FindActiveByShortLinkCode(req.ShortLinkCode)
+	existing, _ := s.repo.FindActiveByShortLinkCode(req.ShortLinkCode, accountNo)
 	if existing != nil {
 		return response.BuildError("this short link already has a running AB test")
 	}
@@ -71,7 +106,7 @@ func (s *ABTestService) Create(req *request.CreateABTestRequest, accountNo int64
 	abTest := &model.ABTestDO{
 		AccountNo:     accountNo,
 		ShortLinkCode: req.ShortLinkCode,
-		GroupID:       req.GroupID,
+		GroupID:       int64(req.GroupID),
 		Name:          req.Name,
 		Status:        "draft",
 		TrafficSplit:  trafficSplit,
@@ -177,6 +212,9 @@ func (s *ABTestService) Start(id int64, accountNo int64, req *request.StartABTes
 	}
 	if t.Status != "draft" {
 		return response.BuildError("only draft AB tests can be started")
+	}
+	if err := s.validateShortLinkOwnership(t.ShortLinkCode, t.AccountNo); err != nil {
+		return response.BuildError(err.Error())
 	}
 
 	// Check at least 2 active variants
@@ -337,7 +375,7 @@ func (s *ABTestService) Statistics(id int64, accountNo int64) *response.JsonData
 
 // GetVariantForDispatch resolves which variant to redirect to for the given short link.
 // Returns (targetURL, variantID, true) if AB test is active for this link, or ("", 0, false) otherwise.
-func (s *ABTestService) GetVariantForDispatch(ctx context.Context, shortLinkCode, userIP, userAgent string) (targetURL string, variantID int64) {
+func (s *ABTestService) GetVariantForDispatch(ctx context.Context, shortLinkCode string, accountNo int64, userIP, userAgent string) (targetURL string, variantID int64) {
 	var cached *abDispatchCache
 	if s.rdb != nil {
 		if raw, err := s.rdb.Get(ctx, s.activeCacheKey(shortLinkCode)).Result(); err == nil {
@@ -357,7 +395,7 @@ func (s *ABTestService) GetVariantForDispatch(ctx context.Context, shortLinkCode
 		t = cached.Test
 		variants = cached.Variants
 	} else {
-		tt, err := s.repo.FindActiveByShortLinkCode(shortLinkCode)
+		tt, err := s.repo.FindActiveByShortLinkCode(shortLinkCode, accountNo)
 		if err != nil || !tt.IsRunning() {
 			if s.rdb != nil {
 				s.rdb.Set(ctx, s.activeCacheKey(shortLinkCode), "none", abActiveMissCacheTTL)
@@ -376,7 +414,7 @@ func (s *ABTestService) GetVariantForDispatch(ctx context.Context, shortLinkCode
 			}
 		}
 	}
-	if t == nil || !t.IsRunning() || len(variants) == 0 {
+	if t == nil || !t.IsRunning() || t.AccountNo != accountNo || len(variants) == 0 {
 		return "", 0
 	}
 

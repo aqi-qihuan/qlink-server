@@ -193,9 +193,8 @@ func TestHandleTrafficUsed_Rollback(t *testing.T) {
 	require.NoError(t, db.Where("id = ?", task.ID).First(&afterTask).Error)
 	assert.Equal(t, "CANCEL", afterTask.LockState)
 
-	remain, err := svc.rdb.Get(t.Context(), remainKey).Int()
-	require.NoError(t, err)
-	assert.Equal(t, 6, remain, "Redis remaining must be restored via Incr")
+	_, err = svc.rdb.Get(t.Context(), remainKey).Int()
+	assert.ErrorIs(t, err, redis.Nil, "Redis remaining cache must be deleted so next Reduce recomputes from DB")
 }
 
 // TestHandleTrafficUsed_NoDoubleRollback: an already-CANCEL task must not

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/aqi/qlink-server/internal/common/constant"
@@ -290,7 +291,30 @@ func (s *VisitStatsService) GetAnalysis(ctx context.Context, accountNo int64, co
 }
 
 // ExportCSV returns all visit records as CSV content for a code.
+func safeCSVField(v string) string {
+	if v != "" && strings.ContainsRune("=+-@", rune(v[0])) {
+		return "'" + v
+	}
+	return v
+}
+
+func validYYYYMMDD(s string) bool {
+	if len(s) != 8 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *VisitStatsService) ExportCSV(ctx context.Context, accountNo int64, code, startTime, endTime string) ([]string, [][]string, error) {
+	if !validYYYYMMDD(startTime) || !validYYYYMMDD(endTime) {
+		endTime = time.Now().Format("20060102")
+		startTime = time.Now().AddDate(0, 0, -29).Format("20060102")
+	}
 
 	header := []string{"code", "referer", "visit_time", "is_new", "ip", "province", "city",
 		"browser", "os", "device", "pv", "uv"}
@@ -310,15 +334,19 @@ func (s *VisitStatsService) ExportCSV(ctx context.Context, accountNo int64, code
 	var data [][]string
 	for rows.Next() {
 		var code, referer, visitTime, ip, province, city, browser, oss, device string
-		var isNew, pv, uv int32
+		var isNew, pv, uv uint64
 		if err := rows.Scan(&code, &referer, &visitTime, &isNew, &ip, &province, &city,
 			&browser, &oss, &device, &pv, &uv); err != nil {
 			return nil, nil, err
 		}
-		data = append(data, []string{
+		row := []string{
 			code, referer, visitTime, fmt.Sprintf("%d", isNew), ip, province, city,
 			browser, oss, device, fmt.Sprintf("%d", pv), fmt.Sprintf("%d", uv),
-		})
+		}
+		for i := range row {
+			row[i] = safeCSVField(row[i])
+		}
+		data = append(data, row)
 	}
 
 	return header, data, nil

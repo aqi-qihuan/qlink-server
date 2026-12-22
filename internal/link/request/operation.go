@@ -18,31 +18,31 @@ type DomainCreateRequest struct {
 
 // DomainUpdateRequest is the body for POST /api/domain/v1/update.
 type DomainUpdateRequest struct {
-	ID         int64  `json:"id" binding:"required"`
-	DomainType string `json:"domainType"`
-	Value      string `json:"value"`
+	ID         FlexInt64 `json:"id" binding:"required"`
+	DomainType string    `json:"domainType"`
+	Value      string    `json:"value"`
 }
 
 // DomainDeleteRequest is the body for POST /api/domain/v1/delete.
 type DomainDeleteRequest struct {
-	ID int64 `json:"id" binding:"required"`
+	ID FlexInt64 `json:"id" binding:"required"`
 }
 
 // DomainStatusRequest is the body for POST /api/domain/v1/status.
 type DomainStatusRequest struct {
-	ID    int64  `json:"id" binding:"required"`
-	State string `json:"state" binding:"required"` // ACTIVE / INACTIVE
+	ID    FlexInt64 `json:"id" binding:"required"`
+	State string    `json:"state" binding:"required"` // ACTIVE / INACTIVE
 }
 
 // BatchDeleteRequest is the body for POST /api/link/v1/batch_delete.
 type BatchDeleteRequest struct {
-	GroupID int64   `json:"groupId" binding:"required"`
-	IDs     []int64 `json:"ids" binding:"required"`
+	GroupID FlexInt64   `json:"groupId" binding:"required"`
+	IDs     []FlexInt64 `json:"ids" binding:"required"`
 }
 
 // BatchStatusRequest is the body for POST /api/link/v1/batch_status.
 type BatchStatusRequest struct {
-	GroupID int64  `json:"groupId" binding:"required"`
-	Code    string `json:"code" binding:"required"` // one short link code
-	State   string `json:"state" binding:"required"`
+	GroupID FlexInt64 `json:"groupId" binding:"required"`
+	Code    string    `json:"code" binding:"required"` // one short link code
+	State   string    `json:"state" binding:"required"`
 }

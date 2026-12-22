@@ -2,11 +2,11 @@ package request
 
 // ShortLinkAddRequest is the request body for creating a short link.
 type ShortLinkAddRequest struct {
-	GroupID     int64  `json:"groupId"`
-	Title       string `json:"title"`
-	OriginalUrl string `json:"originalUrl"`
-	DomainID    int64  `json:"domainId"`
-	DomainType  string `json:"domainType"`
+	GroupID     FlexInt64 `json:"groupId"`
+	Title       string    `json:"title"`
+	OriginalUrl string    `json:"originalUrl"`
+	DomainID    FlexInt64 `json:"domainId"`
+	DomainType  string    `json:"domainType"`
 	// Domain is the resolved short-link host (e.g. aqi125.cn) set by the
 	// controller from DomainID before publishing the MQ event. The service
 	// consumer reads this field, not DomainType.

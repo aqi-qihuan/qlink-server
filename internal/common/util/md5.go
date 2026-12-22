@@ -2,8 +2,15 @@ package util
 
 import (
 	"crypto/md5"
+	"errors"
 	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
 )
+
+var legacyURLPrefix = regexp.MustCompile(`^\d{1,20}&(.*)$`)
 
 // MD5 computes MD5 hash and returns uppercase hex string.
 // Compatible with Java's CommonUtil.md5() which does toUpperCase().
@@ -17,41 +24,50 @@ func AddUrlPrefix(url string) string {
 	return fmt.Sprintf("%d&%s", GenerateSnowflakeID(), url)
 }
 
-// RemoveUrlPrefix strips the snowflake ID prefix: "snowflakeId&url" -> "url"
-func RemoveUrlPrefix(url string) string {
-	idx := -1
-	for i, c := range url {
-		if c == '&' {
-			idx = i
-			break
-		}
+// RemoveUrlPrefix strips ONLY the legacy "snowflakeId&https://..." prefix.
+// Bare URLs containing '&' (query parameters) must remain untouched.
+func RemoveUrlPrefix(raw string) string {
+	if m := legacyURLPrefix.FindStringSubmatch(raw); m != nil {
+		return m[1]
 	}
-	if idx >= 0 {
-		return url[idx+1:]
-	}
-	return url
+	return raw
 }
 
-// AddUrlPrefixVersion increments the version prefix for collision retry.
-// "123456789&https://..." -> "123456790&https://..."
-func AddUrlPrefixVersion(url string) string {
-	idx := -1
-	for i, c := range url {
-		if c == '&' {
-			idx = i
-			break
-		}
+// AddUrlPrefixVersion increments ONLY a numeric legacy prefix. For bare URLs
+// it returns the input unchanged instead of mis-parsing query strings.
+func AddUrlPrefixVersion(raw string) string {
+	idx := strings.IndexByte(raw, '&')
+	if idx <= 0 {
+		return raw
 	}
-	if idx < 0 {
-		return url
+	v, err := strconv.ParseInt(raw[:idx], 10, 64)
+	if err != nil {
+		return raw
 	}
-	version := url[:idx]
-	originalURL := url[idx+1:]
-	// Parse version as int64 and increment
-	var v int64
-	for _, c := range version {
-		v = v*10 + int64(c-'0')
+	return fmt.Sprintf("%d&%s", v+1, raw[idx+1:])
+}
+
+// ValidateRedirectURL enforces http(s) targets with a valid host, no control
+// characters and a bounded length. Used on every write path and before 302.
+func ValidateRedirectURL(raw string) error {
+	if raw == "" {
+		return errors.New("url is required")
 	}
-	v++
-	return fmt.Sprintf("%d&%s", v, originalURL)
+	if len(raw) > 2048 {
+		return errors.New("url too long")
+	}
+	if strings.ContainsAny(raw, "\r\n\x00") {
+		return errors.New("url contains control characters")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid url: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("url scheme must be http or https")
+	}
+	if u.Host == "" {
+		return errors.New("url host is required")
+	}
+	return nil
 }

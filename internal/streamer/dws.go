@@ -37,18 +37,52 @@ type pendingBatch struct {
 	stats  map[StatsKey]*VisitStats
 	pvMsgs []kafka.Message
 	uvMsgs []kafka.Message
+	// Retain messages per event-time bucket so offsets are only committed
+	// after that bucket's aggregate has been written to ClickHouse.
+	pvByBucket map[int64][]kafka.Message
+	uvByBucket map[int64][]kafka.Message
 }
 
 func newPendingBatch() *pendingBatch {
-	return &pendingBatch{stats: make(map[StatsKey]*VisitStats)}
+	return &pendingBatch{
+		stats:      make(map[StatsKey]*VisitStats),
+		pvByBucket: make(map[int64][]kafka.Message),
+		uvByBucket: make(map[int64][]kafka.Message),
+	}
 }
 
+// addMessage keeps the legacy 2-arg API used by unit tests.
 func (b *pendingBatch) addMessage(label string, msg kafka.Message) {
 	if label == "PV" {
 		b.pvMsgs = append(b.pvMsgs, msg)
 	} else {
 		b.uvMsgs = append(b.uvMsgs, msg)
 	}
+}
+
+func (b *pendingBatch) addBucketMessage(label string, bucket int64, msg kafka.Message) {
+	if label == "PV" {
+		b.pvByBucket[bucket] = append(b.pvByBucket[bucket], msg)
+	} else {
+		b.uvByBucket[bucket] = append(b.uvByBucket[bucket], msg)
+	}
+}
+
+// detachBatch takes the current pending contents and installs a fresh empty
+// batch under the same pointer (used by unit tests).
+func detachBatch(pending *pendingBatch) *pendingBatch {
+	batch := newPendingBatch()
+	batch.stats = pending.stats
+	batch.pvMsgs = pending.pvMsgs
+	batch.uvMsgs = pending.uvMsgs
+	batch.pvByBucket = pending.pvByBucket
+	batch.uvByBucket = pending.uvByBucket
+	pending.stats = make(map[StatsKey]*VisitStats)
+	pending.pvMsgs = nil
+	pending.uvMsgs = nil
+	pending.pvByBucket = make(map[int64][]kafka.Message)
+	pending.uvByBucket = make(map[int64][]kafka.Message)
+	return batch
 }
 
 // mergeBatch folds a failed batch back into the current pending batch so the
@@ -64,6 +98,12 @@ func (b *pendingBatch) mergeBatch(failed *pendingBatch) {
 	}
 	b.pvMsgs = append(b.pvMsgs, failed.pvMsgs...)
 	b.uvMsgs = append(b.uvMsgs, failed.uvMsgs...)
+	for bucket, msgs := range failed.pvByBucket {
+		b.pvByBucket[bucket] = append(b.pvByBucket[bucket], msgs...)
+	}
+	for bucket, msgs := range failed.uvByBucket {
+		b.uvByBucket[bucket] = append(b.uvByBucket[bucket], msgs...)
+	}
 }
 
 func NewDWSJob(brokers string, chConn clickhouse.Conn) *DWSJob {
@@ -188,50 +228,55 @@ func (j *DWSJob) consumeStream(ctx context.Context, reader *kafka.Reader, label 
 				BrowserName: wide.BrowserName,
 				OS:          wide.OS,
 				DeviceType:  wide.DeviceType,
-				VisitTime:   wide.VisitTime,
+				VisitTime:   key.WindowBucket,
 			}
 			pending.stats[key] = stats
 		}
 		enrich(wide, stats)
 		// Record the message but DO NOT commit here. Offset advances only
 		// after the aggregate is durably written by flush().
-		pending.addMessage(label, msg)
+		pending.addBucketMessage(label, key.WindowBucket, msg)
 		mu.Unlock()
 	}
-}
-
-// detachBatch takes the current pending contents and installs a fresh empty
-// batch under the same pointer, so consumer goroutines keep writing to a new
-// window while flush owns the old one.
-//
-// The VALUE COPY is essential. `batch := pending` would alias the same struct,
-// and resetting *pending would then also wipe batch.stats — flush would see
-// an empty window and silently drop every aggregate. This exact bug shipped
-// in the first version of the commit-timing fix (DWS kept logging
-// "Flushed 0 records" while consumeStream was adding to stats).
-func detachBatch(pending *pendingBatch) pendingBatch {
-	batch := *pending
-	*pending = pendingBatch{stats: make(map[StatsKey]*VisitStats)}
-	return batch
 }
 
 func (j *DWSJob) flush(ctx context.Context, mu *sync.Mutex, pending *pendingBatch) {
 	mu.Lock()
-	if len(pending.stats) == 0 {
+	// Only flush window buckets that have closed (one full window of grace for
+	// late events). Splitting one 10s bucket across two flushes would otherwise
+	// produce two ReplacingMergeTree rows with the same ORDER BY key and lose
+	// the earlier partial PV/UV.
+	cutoff := eventWindowBucket(time.Now().UnixMilli()-2*windowDuration.Milliseconds(), windowDuration)
+	batch := newPendingBatch()
+	for key, stats := range pending.stats {
+		if key.WindowBucket <= cutoff {
+			batch.stats[key] = stats
+			delete(pending.stats, key)
+			batch.pvByBucket[key.WindowBucket] = pending.pvByBucket[key.WindowBucket]
+			batch.uvByBucket[key.WindowBucket] = pending.uvByBucket[key.WindowBucket]
+			delete(pending.pvByBucket, key.WindowBucket)
+			delete(pending.uvByBucket, key.WindowBucket)
+		}
+	}
+	for _, msgs := range batch.pvByBucket {
+		batch.pvMsgs = append(batch.pvMsgs, msgs...)
+	}
+	for _, msgs := range batch.uvByBucket {
+		batch.uvMsgs = append(batch.uvMsgs, msgs...)
+	}
+	if len(batch.stats) == 0 {
 		mu.Unlock()
 		return
 	}
-
-	// Detach the current batch; consumer goroutines keep filling a fresh one.
-	batch := detachBatch(pending)
 	mu.Unlock()
 
 	records := make([]*VisitStats, 0, len(batch.stats))
 	for key, stats := range batch.stats {
-		// Window bounds come from the event-time bucket, NOT the ticker clock.
+		// Window bounds and ts both come from the deterministic event bucket.
 		start, end := windowTimeBoundsFromBucket(key.WindowBucket, windowDuration)
 		stats.StartTime = start
 		stats.EndTime = end
+		stats.VisitTime = key.WindowBucket
 		records = append(records, stats)
 	}
 
@@ -241,13 +286,13 @@ func (j *DWSJob) flush(ctx context.Context, mu *sync.Mutex, pending *pendingBatc
 		// retries from the same Kafka position. Rolling back only the stats
 		// (the old behavior) left the offsets committed and lost the data.
 		mu.Lock()
-		pending.mergeBatch(&batch)
+		pending.mergeBatch(batch)
 		mu.Unlock()
 		return
 	}
 
 	// Insert succeeded — now it is safe to advance Kafka offsets.
-	j.commitBatch(ctx, &batch)
+	j.commitBatch(ctx, batch)
 	log.Printf("[DWS] Flushed %d records to ClickHouse (PV msgs=%d, UV msgs=%d)",
 		len(records), len(batch.pvMsgs), len(batch.uvMsgs))
 }

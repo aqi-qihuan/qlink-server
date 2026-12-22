@@ -6,6 +6,7 @@ import (
 
 	"github.com/aqi/qlink-server/internal/common/constant"
 	"github.com/aqi/qlink-server/internal/common/response"
+	"github.com/aqi/qlink-server/internal/common/util"
 	"github.com/aqi/qlink-server/internal/link/request"
 	"github.com/aqi/qlink-server/internal/link/sharding"
 	"github.com/gin-gonic/gin"
@@ -66,6 +67,10 @@ func (ctrl *LinkPublicController) VerifyPassword(c *gin.Context) {
 		return
 	}
 
+	if err := util.ValidateRedirectURL(link.OriginalUrl); err != nil {
+		response.JSON(c, response.BuildCodeAndMsg(1, "invalid target url"))
+		return
+	}
 	if link.Password == "" {
 		response.JSON(c, response.BuildSuccessData(gin.H{"url": link.OriginalUrl}))
 		return

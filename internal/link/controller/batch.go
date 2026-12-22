@@ -50,7 +50,7 @@ func (ctrl *BatchController) Delete(c *gin.Context) {
 		return
 	}
 
-	dbIdx, tableIdx := sharding.RouteGroupCodeMapping(loginUser.AccountNo, req.GroupID)
+	dbIdx, tableIdx := sharding.RouteGroupCodeMapping(loginUser.AccountNo, int64(req.GroupID))
 	tableName := sharding.GetTableName("group_code_mapping", fmt.Sprintf("%d", tableIdx))
 
 	// Batch delete via MQ (async) for audit trail and reliability.
@@ -62,7 +62,7 @@ func (ctrl *BatchController) Delete(c *gin.Context) {
 	for _, id := range req.IDs {
 		var mapping linkmodel.GroupCodeMappingDO
 		if err := ctrl.dbs[dbIdx].Table(tableName).
-			Where("id = ? AND account_no = ? AND group_id = ? AND del = 0", id, loginUser.AccountNo, req.GroupID).
+			Where("id = ? AND account_no = ? AND group_id = ? AND del = 0", id, loginUser.AccountNo, int64(req.GroupID)).
 			First(&mapping).Error; err != nil {
 			log.Printf("[BatchDelete] lookup mapping id=%d failed: %v", id, err)
 			failed++
@@ -76,8 +76,8 @@ func (ctrl *BatchController) Delete(c *gin.Context) {
 			AccountNo:        loginUser.AccountNo,
 		}
 		content, _ := json.Marshal(map[string]any{
-			"groupId":   req.GroupID,
-			"mappingId": id,
+			"groupId":   int64(req.GroupID),
+			"mappingId": int64(id),
 			"code":      mapping.Code,
 			"accountNo": loginUser.AccountNo,
 		})
@@ -94,7 +94,7 @@ func (ctrl *BatchController) Delete(c *gin.Context) {
 		// instead of assuming all deletions succeed — previously returned
 		// "deleted: N" even when every DB update failed.
 		result := ctrl.dbs[dbIdx].Table(tableName).
-			Where("id = ? AND account_no = ? AND group_id = ?", id, loginUser.AccountNo, req.GroupID).
+			Where("id = ? AND account_no = ? AND group_id = ?", int64(id), loginUser.AccountNo, int64(req.GroupID)).
 			Update("del", 1)
 		if result.Error != nil {
 			log.Printf("[BatchDelete] delete id=%d failed: %v", id, result.Error)
@@ -155,11 +155,11 @@ func (ctrl *BatchController) Status(c *gin.Context) {
 	}
 
 	// Keep the list-side mapping table in sync.
-	mDbIdx, mTableIdx := sharding.RouteGroupCodeMapping(loginUser.AccountNo, req.GroupID)
+	mDbIdx, mTableIdx := sharding.RouteGroupCodeMapping(loginUser.AccountNo, int64(req.GroupID))
 	mTableName := sharding.GetTableName("group_code_mapping", fmt.Sprintf("%d", mTableIdx))
 	if err := ctrl.dbs[mDbIdx].Exec(
 		"UPDATE "+mTableName+" SET state = ? WHERE code = ? AND account_no = ? AND group_id = ? AND del = 0",
-		req.State, req.Code, loginUser.AccountNo, req.GroupID,
+		req.State, req.Code, loginUser.AccountNo, int64(req.GroupID),
 	).Error; err != nil {
 		log.Printf("[BatchStatus] update mapping state failed: %v", err)
 	}

@@ -116,8 +116,9 @@ func (s *ShortLinkService) HandleAddShortLink(eventMessage *model.EventMessage) 
 
 		// Collision: generate a fresh code from a versioned URL. On the first
 		// retry clear the controller-provided code so it can be regenerated.
+		// Regenerate a fresh code from a new snowflake prefix on collision;
+		// never mutate OriginalUrl (query strings contain '&').
 		addReq.Code = ""
-		addReq.OriginalUrl = component.IncrementUrlVersion(addReq.OriginalUrl)
 		time.Sleep(100 * time.Millisecond)
 	}
 
@@ -177,7 +178,7 @@ func (s *ShortLinkService) handleAddCLink(addReq *request.ShortLinkAddRequest, c
 		Title:       addReq.Title,
 		OriginalUrl: addReq.OriginalUrl,
 		Domain:      normalizeShortDomain(addReq.Domain),
-		GroupID:     addReq.GroupID,
+		GroupID:     int64(addReq.GroupID),
 		Expired:     parseExpired(addReq.Expired),
 		Sign:        sign,
 		State:       string(enums.SL_ACTIVE),
@@ -220,7 +221,7 @@ func (s *ShortLinkService) invalidateRedirectCache(code string) {
 // Returns errCodeCollision on code conflict so the caller can retry with a
 // fresh code; other errors are returned as-is for MQ retry.
 func (s *ShortLinkService) handleAddMapping(addReq *request.ShortLinkAddRequest, code string, accountNo int64) error {
-	dbIdx, tableIdx := sharding.RouteGroupCodeMapping(accountNo, addReq.GroupID)
+	dbIdx, tableIdx := sharding.RouteGroupCodeMapping(accountNo, int64(addReq.GroupID))
 	tableName := sharding.GetTableName("group_code_mapping", fmt.Sprintf("%d", tableIdx))
 
 	var existing linkmodel.GroupCodeMappingDO
@@ -228,7 +229,7 @@ func (s *ShortLinkService) handleAddMapping(addReq *request.ShortLinkAddRequest,
 	// by another account/group must be a collision, not an insert error.
 	err := s.dbs[dbIdx].Table(tableName).Where("code = ? AND del = 0", code).First(&existing).Error
 	if err == nil {
-		if existing.AccountNo == accountNo && existing.GroupID == addReq.GroupID &&
+		if existing.AccountNo == accountNo && existing.GroupID == int64(addReq.GroupID) &&
 			existing.OriginalUrl == addReq.OriginalUrl {
 			return nil // idempotent redelivery
 		}
@@ -246,7 +247,7 @@ func (s *ShortLinkService) handleAddMapping(addReq *request.ShortLinkAddRequest,
 		Title:       addReq.Title,
 		OriginalUrl: addReq.OriginalUrl,
 		Domain:      normalizeShortDomain(addReq.Domain),
-		GroupID:     addReq.GroupID,
+		GroupID:     int64(addReq.GroupID),
 		Expired:     parseExpired(addReq.Expired),
 		Sign:        sign,
 		State:       string(enums.SL_ACTIVE),
@@ -291,11 +292,11 @@ func (s *ShortLinkService) HandleDelShortLink(eventMessage *model.EventMessage) 
 		return true
 
 	} else if messageType == string(enums.SHORT_LINK_DEL_MAPPING) {
-		dbIdx, tableIdx := sharding.RouteGroupCodeMapping(accountNo, delReq.GroupID)
+		dbIdx, tableIdx := sharding.RouteGroupCodeMapping(accountNo, int64(delReq.GroupID))
 		tableName := sharding.GetTableName("group_code_mapping", fmt.Sprintf("%d", tableIdx))
 
 		result := s.dbs[dbIdx].Table(tableName).
-			Where("id = ? AND account_no = ? AND group_id = ? AND del = 0", delReq.MappingID, accountNo, delReq.GroupID).
+			Where("id = ? AND account_no = ? AND group_id = ? AND del = 0", delReq.MappingID, accountNo, int64(delReq.GroupID)).
 			Update("del", 1)
 		if result.Error != nil {
 			log.Printf("[MQ] del group_code_mapping error: %v", result.Error)
@@ -370,7 +371,7 @@ func (s *ShortLinkService) HandleUpdateShortLink(eventMessage *model.EventMessag
 		return true
 
 	} else if messageType == string(enums.SHORT_LINK_UPDATE_MAPPING) {
-		dbIdx, tableIdx := sharding.RouteGroupCodeMapping(accountNo, updateReq.GroupID)
+		dbIdx, tableIdx := sharding.RouteGroupCodeMapping(accountNo, int64(updateReq.GroupID))
 		tableName := sharding.GetTableName("group_code_mapping", fmt.Sprintf("%d", tableIdx))
 
 		updates := map[string]any{}
@@ -393,7 +394,7 @@ func (s *ShortLinkService) HandleUpdateShortLink(eventMessage *model.EventMessag
 		}
 
 		result := s.dbs[dbIdx].Table(tableName).
-			Where("id = ? AND account_no = ? AND group_id = ? AND del = 0", updateReq.ID, accountNo, updateReq.GroupID).
+			Where("id = ? AND account_no = ? AND group_id = ? AND del = 0", updateReq.ID, accountNo, int64(updateReq.GroupID)).
 			Updates(updates)
 		if result.Error != nil {
 			log.Printf("[MQ] update group_code_mapping error: %v", result.Error)

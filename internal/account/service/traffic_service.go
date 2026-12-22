@@ -20,6 +20,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var errTrafficAlreadyDeducted = errors.New("traffic task already deducted")
+
 // Traffic sharding: account_no % 2 -> traffic_0 or traffic_1
 func getTrafficDBIndex(accountNo int64) int {
 	return int(accountNo%2) & 0x7FFFFFFF
@@ -59,139 +61,127 @@ func (s *TrafficService) Reduce(req *request.UseTrafficRequest) error {
 	db := s.dbs[dbIdx]
 	ctx := context.Background()
 
-	// 0. Idempotency: the link service retries the same MQ event with the same
-	// bizId (short link code). Once a traffic task exists, the deduction has
-	// already happened — do not deduct a second time.
-	var existing accountmodel.TrafficTaskDO
-	if err := db.Where("biz_id = ?", req.BizID).First(&existing).Error; err == nil {
-		if existing.AccountNo != accountNo {
-			return fmt.Errorf("traffic task bizId belongs to another account")
+	dayTotalLeft := 0
+	var taskID int64
+	err := db.Transaction(func(tx *gorm.DB) error {
+		// Idempotency + atomic task reservation + conditional deduction in one tx.
+		var existing accountmodel.TrafficTaskDO
+		if err := tx.Where("biz_id = ?", req.BizID).First(&existing).Error; err == nil {
+			if existing.AccountNo != accountNo {
+				return fmt.Errorf("traffic task bizId belongs to another account")
+			}
+			if existing.LockState == string(enums.TASK_LOCK) || existing.LockState == string(enums.TASK_FINISH) {
+				return errTrafficAlreadyDeducted
+			}
+			return fmt.Errorf("traffic task for bizId already canceled")
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("query traffic task failed: %w", err)
 		}
-		if existing.LockState == string(enums.TASK_LOCK) || existing.LockState == string(enums.TASK_FINISH) {
-			return nil
+
+		var packs []accountmodel.TrafficDO
+		now := time.Now()
+		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+		if err := tx.Table(tableName).
+			Where("account_no = ? AND expired_date >= ?", accountNo, today).
+			Find(&packs).Error; err != nil {
+			return fmt.Errorf("query traffic packs failed: %w", err)
 		}
-		// A previously canceled (refunded) task must not silently reuse its
-		// unique bizId for a new deduction.
-		return fmt.Errorf("traffic task for bizId already canceled")
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return fmt.Errorf("query traffic task failed: %w", err)
-	}
-
-	// 1. Get all active traffic packs for this account
-	var packs []accountmodel.TrafficDO
-	now := time.Now()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-
-	if err := db.Table(tableName).
-		Where("account_no = ? AND expired_date >= ?", accountNo, today).
-		Find(&packs).Error; err != nil {
-		return fmt.Errorf("query traffic packs failed: %w", err)
-	}
-
-	if len(packs) == 0 {
-		return fmt.Errorf("no available traffic pack")
-	}
-
-	// 2. Separate un-updated (day_used not reset today) and already-updated packs
-	var unupdated []accountmodel.TrafficDO
-	var updated []accountmodel.TrafficDO
-	for _, p := range packs {
-		if p.GmtModified.Before(today) {
-			unupdated = append(unupdated, p)
-		} else {
-			updated = append(updated, p)
+		if len(packs) == 0 {
+			return fmt.Errorf("no available traffic pack")
 		}
-	}
 
-	// 3. Batch reset day_used for un-updated packs
-	if len(unupdated) > 0 {
-		ids := make([]int64, len(unupdated))
-		for i, p := range unupdated {
-			ids[i] = p.ID
+		var unupdated []accountmodel.TrafficDO
+		for _, p := range packs {
+			if p.GmtModified.Before(today) {
+				unupdated = append(unupdated, p)
+			}
 		}
-		if err := db.Table(tableName).Where("id IN ?", ids).Update("day_used", 0).Error; err != nil {
-			return fmt.Errorf("reset day_used failed: %w", err)
-		}
-		// Sync in-memory packs: day_used has been reset to 0 in DB.
-		// Without this, the remaining quota calculation below would use
-		// stale DayUsed values (yesterday's accumulated usage), causing
-		// the user's available quota to be undercounted.
-		for i := range packs {
-			for _, u := range unupdated {
-				if packs[i].ID == u.ID {
-					packs[i].DayUsed = 0
-					break
+		if len(unupdated) > 0 {
+			ids := make([]int64, len(unupdated))
+			for i, p := range unupdated {
+				ids[i] = p.ID
+			}
+			if err := tx.Table(tableName).Where("id IN ?", ids).Update("day_used", 0).Error; err != nil {
+				return fmt.Errorf("reset day_used failed: %w", err)
+			}
+			for i := range packs {
+				for _, u := range unupdated {
+					if packs[i].ID == u.ID {
+						packs[i].DayUsed = 0
+						break
+					}
 				}
 			}
 		}
-	}
 
-	// 4. Calculate total remaining across all packs
-	dayTotalLeft := 0
-	for _, p := range packs {
-		remaining := p.DayLimit - p.DayUsed
-		if remaining > 0 {
-			dayTotalLeft += remaining
+		dayTotalLeft = 0
+		var selected *accountmodel.TrafficDO
+		for i := range packs {
+			remaining := packs[i].DayLimit - packs[i].DayUsed
+			if remaining > 0 {
+				dayTotalLeft += remaining
+				if selected == nil {
+					selected = &packs[i]
+				}
+			}
 		}
-	}
-	if dayTotalLeft <= 0 {
-		return fmt.Errorf("traffic exhausted")
-	}
-
-	// 5. Select a pack with remaining capacity and increment day_used
-	var selectedPack *accountmodel.TrafficDO
-	for i := range packs {
-		remaining := packs[i].DayLimit - packs[i].DayUsed
-		if remaining > 0 {
-			selectedPack = &packs[i]
-			break
+		if dayTotalLeft <= 0 || selected == nil {
+			return fmt.Errorf("traffic exhausted")
 		}
+
+		// Reserve the unique bizId BEFORE incrementing day_used so a duplicate
+		// concurrent request rolls back without touching the quota.
+		task := accountmodel.TrafficTaskDO{
+			AccountNo: accountNo,
+			TrafficID: selected.ID,
+			UseTimes:  1,
+			LockState: string(enums.TASK_LOCK),
+			BizID:     req.BizID,
+		}
+		if err := tx.Create(&task).Error; err != nil {
+			if e2 := tx.Where("biz_id = ?", req.BizID).First(&existing).Error; e2 == nil &&
+				existing.AccountNo == accountNo &&
+				(existing.LockState == string(enums.TASK_LOCK) || existing.LockState == string(enums.TASK_FINISH)) {
+				return errTrafficAlreadyDeducted
+			}
+			return fmt.Errorf("create traffic task failed: %w", err)
+		}
+		taskID = task.ID
+
+		result := tx.Table(tableName).
+			Where("id = ? AND account_no = ? AND expired_date >= ? AND (day_limit - day_used) >= 1", selected.ID, accountNo, today).
+			Update("day_used", gorm.Expr("day_used + 1"))
+		if result.Error != nil {
+			return fmt.Errorf("increment day_used failed: %w", result.Error)
+		}
+		if result.RowsAffected == 0 {
+			return fmt.Errorf("concurrent update failed, retry")
+		}
+		return nil
+	})
+	if errors.Is(err, errTrafficAlreadyDeducted) {
+		return nil
 	}
-	if selectedPack == nil {
-		return fmt.Errorf("no pack with remaining capacity")
+	if err != nil {
+		return err
 	}
 
-	result := db.Table(tableName).
-		Where("id = ? AND account_no = ? AND (day_limit - day_used) >= 1", selectedPack.ID, accountNo).
-		Update("day_used", gorm.Expr("day_used + 1"))
-	if result.Error != nil {
-		return fmt.Errorf("increment day_used failed: %w", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return fmt.Errorf("concurrent update failed, retry")
-	}
-
-	// 6. Insert traffic task record
-	task := accountmodel.TrafficTaskDO{
-		AccountNo: accountNo,
-		TrafficID: selectedPack.ID,
-		UseTimes:  1,
-		LockState: string(enums.TASK_LOCK),
-		BizID:     req.BizID,
-	}
-	if err := db.Create(&task).Error; err != nil {
-		return fmt.Errorf("create traffic task failed: %w", err)
-	}
-
-	// 7. Update Redis cache
+	// Cache refresh and delayed rollback message are best-effort after commit.
 	remainKey := constant.FormatDayTotalTrafficKey(accountNo)
-	remaining := dayTotalLeft - 1
 	secondsToday := util.GetRemainSecondsToday()
-	s.rdb.Set(ctx, remainKey, remaining, time.Duration(secondsToday)*time.Second)
+	s.rdb.Set(ctx, remainKey, dayTotalLeft-1, time.Duration(secondsToday)*time.Second)
 
-	// 8. Send delayed message for rollback verification (60s)
 	if s.rmq != nil {
 		eventMsg := model.EventMessage{
 			MessageId:        util.GenerateUUID(),
 			EventMessageType: string(enums.TRAFFIC_USED),
-			BizId:            fmt.Sprintf("%d", task.ID),
+			BizId:            fmt.Sprintf("%d", taskID),
 			AccountNo:        accountNo,
 		}
 		if err := s.rmq.PublishJSON("traffic.event.exchange", "traffic.release.delay.routing.key", eventMsg); err != nil {
 			log.Printf("[MQ] publish TRAFFIC_USED delay error: %v", err)
 		}
 	}
-
 	return nil
 }
 
@@ -423,35 +413,42 @@ func (s *TrafficService) handleTrafficUsed(eventMsg *model.EventMessage) error {
 		return nil
 	}
 
-	// Rollback: decrement day_used on the traffic pack
+	// Atomic state transition + quota rollback: only the winner of
+	// lock_state LOCK -> CANCEL decrements day_used.
 	tableName := getTrafficTableName(accountNo)
-	result := s.dbs[dbIdx].Table(tableName).
-		Where("id = ? AND account_no = ? AND day_used > 0", task.TrafficID, accountNo).
-		Update("day_used", gorm.Expr("day_used - 1"))
-	if result.Error != nil {
-		log.Printf("[MQ] rollback day_used failed: %v", result.Error)
-		return result.Error
-	}
-
-	// Update task state to CANCEL. If this fails, the task remains LOCK and
-	// the next delayed message will roll back day_used again, causing
-	// traffic to be returned multiple times.
 	db := s.dbs[dbIdx]
-	if err := db.Table("traffic_task").
-		Where("id = ?", task.ID).
-		Update("lock_state", string(enums.TASK_CANCEL)).Error; err != nil {
-		log.Printf("[MQ] update traffic task state failed: %v", err)
+	rolledBack := false
+	err := db.Transaction(func(tx *gorm.DB) error {
+		stateRes := tx.Table("traffic_task").
+			Where("id = ? AND account_no = ? AND lock_state = ?", task.ID, accountNo, string(enums.TASK_LOCK)).
+			Update("lock_state", string(enums.TASK_CANCEL))
+		if stateRes.Error != nil {
+			return stateRes.Error
+		}
+		if stateRes.RowsAffected == 0 {
+			return nil
+		}
+		res := tx.Table(tableName).
+			Where("id = ? AND account_no = ? AND day_used > 0", task.TrafficID, accountNo).
+			Update("day_used", gorm.Expr("day_used - 1"))
+		if res.Error != nil {
+			return res.Error
+		}
+		rolledBack = res.RowsAffected > 0
+		return nil
+	})
+	if err != nil {
+		log.Printf("[MQ] rollback traffic failed: %v", err)
 		return err
 	}
 
-	// Update Redis cache. Non-fatal: DB is already correct, cache will
-	// refresh on next Reduce if this fails.
+	// Delete cache so the next Reduce recomputes from DB (Incr on a missing
+	// key would create an unbounded/no-TTL key).
 	remainKey := constant.FormatDayTotalTrafficKey(accountNo)
-	if err := s.rdb.Incr(context.Background(), remainKey).Err(); err != nil {
-		log.Printf("[MQ] restore Redis traffic cache failed: %v", err)
+	if err := s.rdb.Del(context.Background(), remainKey).Err(); err != nil {
+		log.Printf("[MQ] clear Redis traffic cache failed: %v", err)
 	}
-
-	log.Printf("[MQ] rolled back traffic for task %s, account %d, rows=%d", eventMsg.BizId, accountNo, result.RowsAffected)
+	log.Printf("[MQ] rolled back traffic for task %s, account %d, applied=%v", eventMsg.BizId, accountNo, rolledBack)
 	return nil
 }
 

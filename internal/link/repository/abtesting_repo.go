@@ -39,9 +39,9 @@ func (r *ABTestRepo) FindByID(id int64) (*model.ABTestDO, error) {
 	return &t, nil
 }
 
-func (r *ABTestRepo) FindActiveByShortLinkCode(code string) (*model.ABTestDO, error) {
+func (r *ABTestRepo) FindActiveByShortLinkCode(code string, accountNo int64) (*model.ABTestDO, error) {
 	var t model.ABTestDO
-	err := r.db.Where("short_link_code = ? AND status = ? AND del = 0", code, "running").First(&t).Error
+	err := r.db.Where("short_link_code = ? AND account_no = ? AND status = ? AND del = 0", code, accountNo, "running").First(&t).Error
 	if err != nil {
 		return nil, err
 	}

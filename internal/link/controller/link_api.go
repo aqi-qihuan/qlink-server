@@ -183,7 +183,7 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 			cachedAccountNo, _ := strconv.ParseInt(cached["account_no"], 10, 64)
 			ctrl.sendVisitLog(c, code, cachedAccountNo)
 			originalUrl := util.RemoveUrlPrefix(cached["url"])
-			ctrl.redirectWithAB(c, code, originalUrl)
+			ctrl.redirectWithAB(c, code, originalUrl, cachedAccountNo)
 			return
 		}
 	}
@@ -275,7 +275,7 @@ func (ctrl *LinkApiController) Dispatch(c *gin.Context) {
 	ctrl.sendVisitLog(c, code, shortLink.AccountNo)
 
 	originalUrl := util.RemoveUrlPrefix(shortLink.OriginalUrl)
-	ctrl.redirectWithAB(c, code, originalUrl)
+	ctrl.redirectWithAB(c, code, originalUrl, shortLink.AccountNo)
 }
 
 // isExpiredUnix reports whether the unix-second timestamp string is in the past.
@@ -293,13 +293,18 @@ func isExpiredUnix(v string) bool {
 // redirectWithAB applies an active AB test (if any) and issues the 302.
 // AB resolution runs on both cache-hit and cache-miss paths; the active test
 // lookup is cached in Redis by ABTestService so this stays cheap.
-func (ctrl *LinkApiController) redirectWithAB(c *gin.Context, code, originalUrl string) {
+func (ctrl *LinkApiController) redirectWithAB(c *gin.Context, code, originalUrl string, accountNo int64) {
 	target := originalUrl
 	if ctrl.abTestService != nil {
 		ctx := c.Request.Context()
-		if abURL, _ := ctrl.abTestService.GetVariantForDispatch(ctx, code, c.ClientIP(), c.GetHeader("User-Agent")); abURL != "" {
+		if abURL, _ := ctrl.abTestService.GetVariantForDispatch(ctx, code, accountNo, c.ClientIP(), c.GetHeader("User-Agent")); abURL != "" {
 			target = util.RemoveUrlPrefix(abURL)
 		}
+	}
+	if err := util.ValidateRedirectURL(target); err != nil {
+		log.Printf("[Dispatch] blocked invalid redirect target for %s: %v", code, err)
+		c.String(http.StatusInternalServerError, "invalid redirect target")
+		return
 	}
 	c.Redirect(http.StatusFound, target)
 }

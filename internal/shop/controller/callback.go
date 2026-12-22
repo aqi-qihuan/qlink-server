@@ -16,6 +16,7 @@ import (
 	"github.com/aqi/qlink-server/internal/common/util"
 	"github.com/aqi/qlink-server/internal/shop/component"
 	shopdb "github.com/aqi/qlink-server/internal/shop/model"
+	"github.com/aqi/qlink-server/internal/shop/service"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
@@ -149,14 +150,23 @@ func (ctrl *CallbackController) processOrderCallbackMsg(ctx context.Context, out
 
 	// Try MQ first
 	if ctrl.rmq != nil {
+		content, err := service.BuildOrderPayContent(ctrl.db, outTradeNo)
+		if err != nil {
+			log.Printf("[Callback] build PRODUCT_ORDER_PAY content error: %v", err)
+			// Release the idempotency key so a later callback can retry.
+			ctrl.rdb.Del(ctx, key)
+			return
+		}
 		eventMsg := model.EventMessage{
 			MessageId:        util.GenerateUUID(),
 			EventMessageType: string(enums.PRODUCT_ORDER_PAY),
 			BizId:            outTradeNo,
 			AccountNo:        accountNo,
+			Content:          content,
 		}
 		if err := ctrl.rmq.PublishJSON("order.event.exchange", "order.update.traffic.routing.key", eventMsg); err != nil {
 			log.Printf("[MQ] publish PRODUCT_ORDER_PAY error: %v", err)
+			ctrl.rdb.Del(ctx, key)
 		} else {
 			log.Printf("[Callback] published PRODUCT_ORDER_PAY for order: %s", outTradeNo)
 			return

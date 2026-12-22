@@ -76,6 +76,10 @@ func (ctrl *ShortLinkController) Add(c *gin.Context) {
 		response.JSON(c, response.BuildError("invalid request body"))
 		return
 	}
+	if err := util.ValidateRedirectURL(req.OriginalUrl); err != nil {
+		response.JSON(c, response.BuildError("invalid original url: "+err.Error()))
+		return
+	}
 	if ctrl.rmq == nil {
 		response.JSON(c, response.BuildError("message queue unavailable, please retry later"))
 		return
@@ -116,11 +120,11 @@ func (ctrl *ShortLinkController) Add(c *gin.Context) {
 	}
 
 	// Validate group exists
-	if req.GroupID > 0 {
+	if int64(req.GroupID) > 0 {
 		groupDbIdx := sharding.RouteLinkGroup(loginUser.AccountNo)
 		var group linkmodel.LinkGroupDO
 		err := ctrl.dbs[groupDbIdx].Table("link_group").
-			Where("id = ? AND account_no = ?", req.GroupID, loginUser.AccountNo).First(&group).Error
+			Where("id = ? AND account_no = ?", int64(req.GroupID), loginUser.AccountNo).First(&group).Error
 		if err != nil {
 			response.JSON(c, response.BuildError("group not found"))
 			return
@@ -165,7 +169,7 @@ func (ctrl *ShortLinkController) Add(c *gin.Context) {
 		AccountNo:        loginUser.AccountNo,
 	}
 	content, _ := json.Marshal(map[string]any{
-		"groupId":      req.GroupID,
+		"groupId":      int64(req.GroupID),
 		"title":        req.Title,
 		"originalUrl":  req.OriginalUrl,
 		"domain":       domainValue,
@@ -268,12 +272,12 @@ func (ctrl *ShortLinkController) Detail(c *gin.Context) {
 		return
 	}
 
-	dbIdx, tableIdx := sharding.RouteGroupCodeMapping(loginUser.AccountNo, req.GroupID)
+	dbIdx, tableIdx := sharding.RouteGroupCodeMapping(loginUser.AccountNo, int64(req.GroupID))
 	tableName := sharding.GetTableName("group_code_mapping", fmt.Sprintf("%d", tableIdx))
 
 	var mapping linkmodel.GroupCodeMappingDO
 	err := ctrl.dbs[dbIdx].Table(tableName).
-		Where("id = ? AND account_no = ? AND group_id = ? AND del = 0", req.MappingID, loginUser.AccountNo, req.GroupID).
+		Where("id = ? AND account_no = ? AND group_id = ? AND del = 0", req.MappingID, loginUser.AccountNo, int64(req.GroupID)).
 		First(&mapping).Error
 	if err != nil {
 		response.JSON(c, response.BuildError("short link not found"))
@@ -312,7 +316,7 @@ func (ctrl *ShortLinkController) Del(c *gin.Context) {
 		AccountNo:        loginUser.AccountNo,
 	}
 	content, _ := json.Marshal(map[string]any{
-		"groupId":   req.GroupID,
+		"groupId":   int64(req.GroupID),
 		"mappingId": req.MappingID,
 		"code":      req.Code,
 		"accountNo": loginUser.AccountNo,
@@ -331,7 +335,7 @@ func (ctrl *ShortLinkController) Del(c *gin.Context) {
 	if ctrl.opLog != nil {
 		ctrl.opLog.Record(loginUser.AccountNo, "link:delete", "short_link", req.Code,
 			c.ClientIP(), c.GetHeader("User-Agent"),
-			map[string]any{"mapping_id": req.MappingID, "group_id": req.GroupID})
+			map[string]any{"mapping_id": req.MappingID, "group_id": int64(req.GroupID)})
 	}
 }
 
@@ -351,6 +355,12 @@ func (ctrl *ShortLinkController) Update(c *gin.Context) {
 		response.JSON(c, response.BuildError("invalid short link code"))
 		return
 	}
+	if req.OriginalUrl != "" {
+		if err := util.ValidateRedirectURL(req.OriginalUrl); err != nil {
+			response.JSON(c, response.BuildError("invalid original url: "+err.Error()))
+			return
+		}
+	}
 	if ctrl.rmq == nil {
 		response.JSON(c, response.BuildError("message queue unavailable, please retry later"))
 		return
@@ -364,8 +374,8 @@ func (ctrl *ShortLinkController) Update(c *gin.Context) {
 		AccountNo:        loginUser.AccountNo,
 	}
 	content, _ := json.Marshal(map[string]any{
-		"id":           req.ID,
-		"groupId":      req.GroupID,
+		"id":           int64(req.ID),
+		"groupId":      int64(req.GroupID),
 		"title":        req.Title,
 		"originalUrl":  req.OriginalUrl,
 		"domain":       req.Domain,
@@ -389,7 +399,7 @@ func (ctrl *ShortLinkController) Update(c *gin.Context) {
 	if ctrl.opLog != nil {
 		ctrl.opLog.Record(loginUser.AccountNo, "link:update", "short_link", req.Code,
 			c.ClientIP(), c.GetHeader("User-Agent"),
-			map[string]any{"id": req.ID, "title": req.Title, "domain": req.Domain})
+			map[string]any{"id": int64(req.ID), "title": req.Title, "domain": req.Domain})
 	}
 }
 
@@ -444,11 +454,11 @@ func (ctrl *ShortLinkController) Status(c *gin.Context) {
 	}
 
 	// Keep the list-side mapping table in sync with the redirect table.
-	mDbIdx, mTableIdx := sharding.RouteGroupCodeMapping(loginUser.AccountNo, req.GroupID)
+	mDbIdx, mTableIdx := sharding.RouteGroupCodeMapping(loginUser.AccountNo, int64(req.GroupID))
 	mTableName := sharding.GetTableName("group_code_mapping", fmt.Sprintf("%d", mTableIdx))
 	if err := ctrl.dbs[mDbIdx].Exec(
 		"UPDATE "+mTableName+" SET state = ? WHERE code = ? AND account_no = ? AND group_id = ? AND del = 0",
-		req.State, req.Code, loginUser.AccountNo, req.GroupID,
+		req.State, req.Code, loginUser.AccountNo, int64(req.GroupID),
 	).Error; err != nil {
 		log.Printf("[Status] update mapping state failed: %v", err)
 	}

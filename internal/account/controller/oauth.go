@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/aqi/qlink-server/internal/account/config"
@@ -10,6 +11,22 @@ import (
 	"github.com/aqi/qlink-server/internal/common/response"
 	"github.com/gin-gonic/gin"
 )
+
+// safeOAuthRedirect only allows same-origin relative paths. External URLs
+// (including protocol-relative "//evil.example") fall back to SuccessURL.
+func safeOAuthRedirect(raw, fallback string) string {
+	if raw == "" {
+		return fallback
+	}
+	if strings.ContainsAny(raw, "\r\n\x00") || strings.HasPrefix(raw, "//") {
+		return fallback
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "" || u.Host != "" {
+		return fallback
+	}
+	return raw
+}
 
 // OAuthController handles the OAuth login flow for multiple providers.
 type OAuthController struct {
@@ -38,10 +55,7 @@ func (ctrl *OAuthController) Login(c *gin.Context) {
 		return
 	}
 
-	redirectTo := c.Query("redirect")
-	if redirectTo == "" {
-		redirectTo = ctrl.cfg.SuccessURL
-	}
+	redirectTo := safeOAuthRedirect(c.Query("redirect"), ctrl.cfg.SuccessURL)
 
 	ctrl.svc.SaveState(state, redirectTo)
 
@@ -124,7 +138,11 @@ func (ctrl *OAuthController) Callback(c *gin.Context) {
 		return
 	}
 
-	// API response or browser redirect
+	redirectTo = safeOAuthRedirect(redirectTo, ctrl.cfg.SuccessURL)
+	c.Header("Referrer-Policy", "no-referrer")
+
+	// API response or browser redirect. Never place the JWT in Location:
+	// URLs leak via logs, browser history and Referer.
 	accept := c.GetHeader("Accept")
 	if strings.Contains(accept, "application/json") {
 		response.JSON(c, response.BuildSuccessData(map[string]any{
@@ -135,11 +153,7 @@ func (ctrl *OAuthController) Callback(c *gin.Context) {
 		return
 	}
 
-	sep := "?"
-	if strings.Contains(redirectTo, "?") {
-		sep = "&"
-	}
-	c.Redirect(http.StatusFound, redirectTo+sep+"token="+jwtToken)
+	c.Redirect(http.StatusFound, redirectTo)
 }
 
 // Providers returns the list of enabled OAuth providers.
