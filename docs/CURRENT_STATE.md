@@ -127,7 +127,7 @@
   - nginx 安全响应头；备案号更新。
   - Go 1.27.3 → 1.27.5（安全补丁）。
   - 镜像从 670MB 单镜像优化为 strip 后的 280MB 单镜像（方案 A），再拆为 7 个 50～58MB 独立服务镜像（方案 B）。
-  - 基础镜像 Alpine 3.22.6 → 3.25.1；旧版本镜像 tag 为 `qlink/app-<svc>:alpine322`。
+  - 基础镜像 Alpine 3.22.6 → 3.25.1；旧版 tag 已于 2026-12-22 清理，回滚按 git commit 与构建上下文重建。
   - 安全基础扫描加固：RustFS 端点校验（禁环回/元数据 IP、禁重定向、禁代理）消除 SSRF 命中；CORS 仅对严格白名单 Origin 输出响应头并对非法预检返回 403；npm 开发依赖 `overrides` 修复 7 项漏洞（audit 0）。
 
 ### 4.2 仍需注意
@@ -168,7 +168,7 @@ curl -sI https://link.aqi125.cn/ | grep -iE 'x-frame|x-content|referrer|strict-t
 当前实测：
 
 - 7 个服务 health 200；`/health` 显示 `goVersion=go1.27.5`；`web=200`。
-- 镜像已从 670MB 单镜像优化为 **7 个按服务拆分的镜像**：`qlink/app-{gateway,account,link,data,shop,ai,streamer}:hardening2` 各 50～58MB，ENTRYPOINT 为单个二进制；共享 Alpine 基础+依赖约 12MB，7 个二进制层合计 255MB。方案 A 的单镜像 `qlink/app:hardening2`（280MB）保留作回滚。
+- 镜像已从 670MB 单镜像优化为 **7 个按服务拆分的镜像**：`qlink/app-{gateway,account,link,data,shop,ai,streamer}:hardening2` 各 50～58MB，ENTRYPOINT 为单个二进制；共享 Alpine 基础+依赖约 12MB，7 个二进制层合计 255MB。方案 A 单镜像与历史回滚 tag 已于 2026-12-22 清理，回滚按 git commit 与构建上下文重建。
 - overview 有数据区间返回完整汇总；空区间（如 20260101-20260102）返回全 0/空数组。
 - 越权更新系统域名 id=4 返回 `domain not found`。
 - RabbitMQ 失败消息按 2s/10s/60s 退避，无热循环；DLQ 当前无残留。
@@ -332,8 +332,7 @@ docker exec qlink-clickhouse clickhouse-client --user default --password "$CH_PW
 
 ### 10.2 回滚资产
 
-- 镜像：`qlink/app:pre-strip-20261220`（670MB 旧镜像）、`qlink/app:hardening2`（280MB 方案 A 单镜像）保留作回滚；当前使用 `qlink/app-<svc>:hardening2` 7 个独立镜像。
-- Alpine 回滚：`qlink/app-<svc>:alpine322`（7 个旧基础镜像 tag）。
+- 镜像：当前仅保留 7 个 `qlink/app-<svc>:hardening2`；历史回滚 tag（`alpine322`、`pre-secfix`、方案 A 单镜像）已于 2026-12-22 清理，需回滚时按 git commit 与 `/opt/qlink/per-service-images` 重建。
 - 编排：旧 compose 变体与备份已清理，当前仅保留 `/opt/qlink/docker-compose.hardening2.yml`；方案 B 回滚依赖镜像 tag 与本文记录。
 - 配置：`/opt/qlink/.env.rustfsmig.bak*`、`/opt/qlink/nginx/default.conf.bak-headers-20261217`、`/opt/qlink/clickhouse/memory.xml.bak-logfix-20261217`。
 - 前端：旧 `web-dist.bak-*` 已清理；当前入口由 `no-cache` 保证及时切换。

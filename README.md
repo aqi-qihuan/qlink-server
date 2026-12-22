@@ -35,7 +35,7 @@ docker compose -p qlink -f /opt/qlink/docker-compose.hardening2.yml \
 
 生产关键约束：基础镜像 Alpine 3.25.1；MySQL `max_connections=200`；主 Redis `noeviction/128MB` 与缓存 Redis `allkeys-lru/64MB` 分离；RabbitMQ 每队列有 `.retry` + `.dlq`；ClickHouse 系统日志表已关闭；短链域名统一 `https://aqi125.cn`。
 
-回滚资产：当前 7 个服务镜像；Alpine 旧版 tag `qlink/app-<svc>:alpine322`；单镜像 `qlink/app:hardening2`（280MB，方案 A）与 `qlink/app:pre-strip-20261220`（670MB）。旧 compose 变体、源码/二进制备份与旧前端备份已清理。
+回滚资产：当前仅保留 7 个 `qlink/app-<svc>:hardening2`；历史回滚 tag、单镜像、旧 compose 变体与源码/二进制备份已清理，回滚按 git commit 与 `/opt/qlink/per-service-images` 重建。
 
 ## 目录结构
 

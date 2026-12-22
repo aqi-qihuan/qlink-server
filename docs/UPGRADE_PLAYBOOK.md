@@ -139,7 +139,7 @@ qlink 短链平台由 Go 7 服务（gateway/account/link/data/shop/ai/streamer�
 
 1. **方案 A（止血）**：不再继承旧镜像；干净 `alpine` + `-ldflags="-s -w"` + 单条 `COPY` 7 个二进制；保留旧镜像 tag 回滚。
 2. **方案 B（推荐目标形态）**：每服务一个目录（单二进制 + Dockerfile），构建 `qlink/app-<svc>:hardening2`；compose 改按服务 `image`，并移除 `command:` 避免传给新 ENTRYPOINT。
-3. **Alpine 升级**：拉取新版本 → 对当前镜像打回滚 tag（如 `:alpine322`）→ 更新 7 个 Dockerfile 与仓库 Dockerfile → 重建 → 滚动重启 → 验证 `/etc/alpine-release`。
+3. **Alpine 升级**：拉取新版本 → 对当前镜像打回滚 tag（如 `:rollback-YYYYMMDD`）→ 更新 7 个 Dockerfile 与仓库 Dockerfile → 重建 → 滚动重启 → 验证 `/etc/alpine-release`。
 4. **Go/Node 基线**：更新 `go.mod`/Dockerfile 与 `package.json`/`.nvmrc`/文档，使用对应版本实际构建/测试通过。
 
 ### Phase 6：验证、清理与文档
@@ -157,7 +157,7 @@ qlink 短链平台由 Go 7 服务（gateway/account/link/data/shop/ai/streamer�
 | Go | 1.27.3 | **1.27.5** | `go.mod` / Dockerfile；安全补丁 |
 | Alpine | 3.22.6 | **3.25.1** | 7 服务镜像实测 `/etc/alpine-release` |
 | Node / npm | 未统一（构建机 Node 22） | **Node 26.14.0 / npm 11.21.3** | `package.json engines`、`.nvmrc`、文档、构建镜像统一 |
-| 镜像 | 670MB 单镜像共用 | 7 个 `qlink/app-<svc>:hardening2`（50～58MB） | 单镜像仅含一个 strip 二进制；回滚 tag `:alpine322`、`qlink/app:hardening2`、`qlink/app:pre-strip-20261220` |
+| 镜像 | 670MB 单镜像共用 | 7 个 `qlink/app-<svc>:hardening2`（50～58MB） | 单镜像仅含一个 strip 二进制；2026-12-22 已清理历史回滚 tag，仅保留 7 个在用镜像 |
 | MySQL | `max_connections=50`；池上限过高 | **`max_connections=200`**；link 12×3、account 15、shop 10、data/streamer 15 | `SET PERSIST` 持久化；`MaxIdleConns` 对应收紧 |
 | Redis | 单实例 32MB/allkeys-lru | 主：**128MB/noeviction**；cache：**64MB/allkeys-lru** | 主库存配额/锁/验证码/跳转缓存；cache 存 streamer visitor/UV/geo |
 | RabbitMQ | 失败 `Nack(requeue=true)` 热循环 | `.retry`（TTL 60s，DLX 回原队列）+ `.dlq`；2s/10s/60s，最多 3 次 | 保留原队列名与 exchange，新增队列由 `Consume` 自动声明 |
@@ -183,7 +183,7 @@ qlink 短链平台由 Go 7 服务（gateway/account/link/data/shop/ai/streamer�
 | 层 | 回滚方式 | 当前可用的回滚资产 |
 |---|---|---|
 | 前端 | 恢复上一版 `web-dist` 或备份 dist | `/opt/qlink/web-dist` 当前版本；旧 `web-dist.bak-*` 已清理，可按 git commit 重新构建 |
-| 服务镜像 | compose 中将对应服务 `image` 切回旧 tag | Alpine 旧版 `qlink/app-<svc>:alpine322`；单镜像 `qlink/app:hardening2`（280MB）；`qlink/app:pre-strip-20261220`（670MB） |
+| 服务镜像 | 升级前先打回滚 tag；必要时按 git commit 重建旧镜像后切回 | 当前线上仅保留 `qlink/app-<svc>:hardening2`；历史 tag 已清理 |
 | 后端代码 | checkout 上一提交重构建 | git 历史（`qlink-server`/`qlink-web`） |
 | 配置 | 恢复 `.bak` 文件并 reload/重启 | `.env.rustfsmig.bak*`、`nginx/default.conf.bak-headers-20261217`、`clickhouse/memory.xml.bak-logfix-20261217` |
 | MySQL | 从备份恢复或逆向 SQL | 变更前逻辑备份；不要执行 `--fresh` |
@@ -195,8 +195,8 @@ qlink 短链平台由 Go 7 服务（gateway/account/link/data/shop/ai/streamer�
 ```bash
 # 1) 单服务切回上一步镜像（示例：link）
 docker compose -p qlink -f /opt/qlink/docker-compose.hardening2.yml stop qlink-link
-# 编辑 compose：qlink-link 的 image 改为 qlink/app-link:alpine322（Alpine 回滚）
-# 或全部 7 个服务改为 qlink/app:hardening2（方案 A 单镜像回滚；保留 SVC 环境变量）
+# 编辑 compose：qlink-link 的 image 改为升级前打的 qlink/app-link:rollback-YYYYMMDD
+# 若已清理旧 tag：git checkout <old-sha> 重建镜像并打回对应 tag
 docker compose -p qlink -f /opt/qlink/docker-compose.hardening2.yml up -d --force-recreate qlink-link
 curl -fsS http://127.0.0.1:8003/health
 
