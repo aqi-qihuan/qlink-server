@@ -82,17 +82,18 @@ func (s *LocalStorage) ListObjects(prefix string) ([]ObjectInfo, error) {
 // Signature V4 over plain HTTP. It has no third-party SDK dependency; the
 // signing logic lives in s3sign.go.
 type RustFSStorage struct {
-	endpoint  string // e.g. "http://rustfs:9000" (S3 API endpoint)
-	bucket    string // e.g. "aqicloud-link"
-	publicURL string // e.g. "http://localhost:9010/aqicloud-link"
-	accessKey string
-	secretKey string
-	client    *http.Client
-	once      sync.Once
-	bucketErr error
+	endpoint    string // e.g. "http://rustfs:9000" (S3 API endpoint)
+	bucket      string // e.g. "aqicloud-link"
+	publicURL   string // e.g. "http://localhost:9010/aqicloud-link"
+	accessKey   string
+	secretKey   string
+	client      *http.Client
+	once        sync.Once
+	bucketErr   error
+	endpointErr error
 }
 
-func NewRustFSStorage(endpoint, bucket, accessKey, secretKey, publicURL string, useSSL bool) *RustFSStorage {
+func NewRustFSStorage(endpoint, bucket, accessKey, secretKey, publicURL string, useSSL bool) (*RustFSStorage, error) {
 	if !strings.Contains(endpoint, "://") {
 		scheme := "http"
 		if useSSL {
@@ -100,16 +101,20 @@ func NewRustFSStorage(endpoint, bucket, accessKey, secretKey, publicURL string, 
 		}
 		endpoint = scheme + "://" + endpoint
 	}
+	validated, err := validateStorageEndpoint(endpoint)
+	if err != nil {
+		return nil, err
+	}
 	s := &RustFSStorage{
-		endpoint:  strings.TrimRight(endpoint, "/"),
+		endpoint:  validated,
 		bucket:    bucket,
 		publicURL: publicURL,
 		accessKey: accessKey,
 		secretKey: secretKey,
-		client:    httpClient(),
+		client:    httpClient(false),
 	}
 	s.initBucket()
-	return s
+	return s, nil
 }
 
 // initBucket creates the bucket once at startup if it does not exist yet.
@@ -129,6 +134,9 @@ func (s *RustFSStorage) initBucket() {
 // ensureBucket does a HEAD bucket request and creates the bucket with PUT
 // when RustFS reports 404 (bucket not found).
 func (s *RustFSStorage) ensureBucket() error {
+	if s.endpointErr != nil {
+		return s.endpointErr
+	}
 	req, err := newS3Request(http.MethodHead, s.endpoint, nil, s.bucket, "", s.accessKey, s.secretKey, "")
 	if err != nil {
 		return fmt.Errorf("build bucket check request: %w", err)
@@ -170,6 +178,9 @@ func (s *RustFSStorage) ensureBucket() error {
 }
 
 func (s *RustFSStorage) Upload(objectKey string, reader io.Reader, contentType string) (string, error) {
+	if s.endpointErr != nil {
+		return "", s.endpointErr
+	}
 	// Retry bucket init if the startup attempt failed (e.g. RustFS started late).
 	if s.bucketErr != nil {
 		s.once = sync.Once{}
@@ -202,6 +213,9 @@ func (s *RustFSStorage) Upload(objectKey string, reader io.Reader, contentType s
 }
 
 func (s *RustFSStorage) Delete(objectKey string) error {
+	if s.endpointErr != nil {
+		return s.endpointErr
+	}
 	req, err := newS3Request(http.MethodDelete, s.endpoint, nil, s.bucket, objectKey, s.accessKey, s.secretKey, "")
 	if err != nil {
 		return fmt.Errorf("build delete request: %w", err)
@@ -235,6 +249,9 @@ type listObjectsV2Result struct {
 // ListObjects lists all objects under prefix using S3 ListObjectsV2 with
 // continuation-token pagination.
 func (s *RustFSStorage) ListObjects(prefix string) ([]ObjectInfo, error) {
+	if s.endpointErr != nil {
+		return nil, s.endpointErr
+	}
 	var out []ObjectInfo
 	token := ""
 	for {

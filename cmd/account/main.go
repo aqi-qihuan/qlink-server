@@ -146,7 +146,11 @@ func main() {
 		rustfsSecretKey := getEnv("RUSTFS_SECRET_KEY", "")
 		rustfsPublicURL := getEnv("RUSTFS_PUBLIC_URL", "http://localhost:9010/aqicloud-link")
 		useSSL := getEnv("RUSTFS_USE_SSL", "false") == "true"
-		store = storage.NewRustFSStorage(rustfsEndpoint, rustfsBucket, rustfsAccessKey, rustfsSecretKey, rustfsPublicURL, useSSL)
+		rustfsStore, err := storage.NewRustFSStorage(rustfsEndpoint, rustfsBucket, rustfsAccessKey, rustfsSecretKey, rustfsPublicURL, useSSL)
+		if err != nil {
+			log.Fatalf("invalid RUSTFS_ENDPOINT %q: %v", rustfsEndpoint, err)
+		}
+		store = rustfsStore
 		log.Printf("Using RustFS storage: %s/%s", rustfsEndpoint, rustfsBucket)
 	default:
 		localPath := getEnv("UPLOAD_PATH", "/data/uploads")

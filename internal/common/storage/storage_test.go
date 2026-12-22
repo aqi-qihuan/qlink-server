@@ -56,7 +56,7 @@ func TestListObjectsPagination(t *testing.T) {
 		bucket:    "b",
 		accessKey: "ak",
 		secretKey: "sk",
-		client:    httpClient(),
+		client:    httpClient(true),
 	}
 	objs, err := s.ListObjects("user/")
 	if err != nil {
@@ -72,4 +72,53 @@ func TestListObjectsPagination(t *testing.T) {
 		t.Fatal("LastModified not parsed")
 	}
 	_ = time.Now()
+}
+
+func TestValidateStorageEndpoint(t *testing.T) {
+	valid := []string{
+		"host.docker.internal:9000",
+		"http://aurora-rustfs:9000",
+		"https://s3.example.com:443",
+	}
+	for _, raw := range valid {
+		if _, err := validateStorageEndpoint(raw); err != nil {
+			t.Fatalf("validateStorageEndpoint(%q) unexpected error: %v", raw, err)
+		}
+	}
+	invalid := []string{
+		"ftp://aurora-rustfs:9000",
+		"http://user:pass@aurora-rustfs:9000",
+		"http://aurora-rustfs:9000?x=1",
+		"http://aurora-rustfs:9000#frag",
+		"http://169.254.169.254/latest/meta-data",
+		"http://aurora-rustfs:99999",
+	}
+	for _, raw := range invalid {
+		if _, err := validateStorageEndpoint(raw); err == nil {
+			t.Fatalf("validateStorageEndpoint(%q) should fail", raw)
+		}
+	}
+}
+
+func TestHTTPClientSSRFGuard(t *testing.T) {
+	// Production client must never dial loopback or follow redirects.
+	client := httpClient(false)
+	if _, err := client.Get("http://127.0.0.1:1/"); err == nil {
+		t.Fatal("expected loopback dial to be blocked")
+	}
+
+	redirected := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirected = true
+		http.Redirect(w, r, "http://169.254.169.254/", http.StatusFound)
+	}))
+	defer srv.Close()
+	resp, err := httpClient(true).Get(srv.URL) // test client allows loopback target only
+	if err != nil {
+		t.Fatalf("redirect probe should return last response, got error: %v", err)
+	}
+	resp.Body.Close()
+	if !redirected || resp.StatusCode != http.StatusFound {
+		t.Fatalf("expected 302 without following redirect, got %d (redirected=%v)", resp.StatusCode, redirected)
+	}
 }

@@ -285,6 +285,7 @@ curl -sI https://link.aqi125.cn/ | grep -iE 'x-frame|x-content|referrer|strict-t
 | Nginx 改了配置不生效 | 配置只读挂载，`nginx -s reload` 对容器外文件可能不生效；或缓存旧上游 IP | 修改后 `nginx -t`；必要时重建容器；上游用固定地址或服务发现 |
 | 清理磁盘误删共享资源 | 直接 `docker image prune -a` / 删除 `/opt/_backup*` 会伤及其他项目/镜像 | 先盘点引用与挂载；只按明确 tag/ID 删除 qlink 项；保护镜像单独记录并复核 |
 | 推送 GitHub 失败（GnuTLS handshake） | 本地代理不稳定 | 使用 `HTTPS_PROXY` 环境变量重试；确认代理端口可用；失败不强行绕过校验 |
+| 安全基础扫描命中 SSRF / CORS | 配置驱动的 HTTP 客户端请求、CORS 响应头被静态规则标记 | 对存储端点做 scheme/host/端口校验、DialContext 禁环回/元数据 IP、禁重定向与代理；CORS 严格校验白名单 Origin，仅命中白名单才输出 ACA* 头，非法预检 403；对测试代码中断言头的命中按误报复核 |
 
 ---
 

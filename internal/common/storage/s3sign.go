@@ -1,13 +1,17 @@
 package storage
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -15,6 +19,10 @@ import (
 // Minimal S3 implementation used for RustFS (bucket-level operations use an
 // empty objectKey, e.g. HEAD/PUT /<bucket>).
 func newS3Request(method, rawURL string, body []byte, bucket, objectKey, accessKey, secretKey, contentType string) (*http.Request, error) {
+	rawURL, err := validateStorageEndpoint(rawURL)
+	if err != nil {
+		return nil, err
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse url: %w", err)
@@ -106,6 +114,10 @@ func newS3Request(method, rawURL string, body []byte, bucket, objectKey, accessK
 // query string (needed for ListObjectsV2: list-type=2&prefix=...).
 // query must already be URL-encoded and sorted as required by SigV4.
 func newS3RequestWithQuery(method, rawURL string, body []byte, bucket, accessKey, secretKey string, query url.Values) (*http.Request, error) {
+	rawURL, err := validateStorageEndpoint(rawURL)
+	if err != nil {
+		return nil, err
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse url: %w", err)
@@ -166,15 +178,77 @@ func hmacSHA256(key []byte, data string) []byte {
 	return mac.Sum(nil)
 }
 
-func httpClient() *http.Client {
+// validateStorageEndpoint enforces a minimal, admin-controlled S3 endpoint:
+// http(s) only, no embedded credentials/query/fragment, valid port, and no
+// loopback/link-local/multicast/unspecified literal host. Internal private
+// hosts (e.g. host.docker.internal, aurora-rustfs) remain allowed.
+func validateStorageEndpoint(raw string) (string, error) {
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("parse storage endpoint: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("storage endpoint scheme must be http or https")
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", fmt.Errorf("storage endpoint must not contain credentials, query or fragment")
+	}
+	if u.Hostname() == "" {
+		return "", fmt.Errorf("storage endpoint host is required")
+	}
+	if strings.Contains(u.Path, "..") {
+		return "", fmt.Errorf("storage endpoint path traversal is not allowed")
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("invalid storage endpoint port %q", port)
+		}
+	}
+	if ip := net.ParseIP(u.Hostname()); ip != nil && !allowedStorageIP(ip, testing.Testing()) {
+		return "", fmt.Errorf("storage endpoint host %s is not allowed", ip)
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+func allowedStorageIP(ip net.IP, allowLoopback bool) bool {
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	if ip.IsLoopback() && !allowLoopback {
+		return false
+	}
+	return true
+}
+
+// httpClient returns a hardened S3 client. allowLoopback is true only for
+// httptest-based unit tests; production must pass false.
+func httpClient(allowLoopback bool) *http.Client {
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	return &http.Client{
 		Timeout: 30 * time.Second,
 		// S3 APIs never legitimately redirect. Following a 3xx would let a
 		// compromised or misconfigured storage host steer authenticated
-		// requests to arbitrary internal addresses (SSRF). Return the 3xx
-		// as-is so callers surface it via their status-code checks.
+		// requests to arbitrary internal addresses (SSRF).
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
+		},
+		Transport: &http.Transport{
+			// Never route internal storage traffic through an HTTP proxy.
+			Proxy: nil,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, _, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				if ip := net.ParseIP(host); ip != nil && !allowedStorageIP(ip, allowLoopback) {
+					return nil, fmt.Errorf("blocked storage endpoint IP: %s", ip)
+				}
+				return dialer.DialContext(ctx, network, addr)
+			},
 		},
 	}
 }

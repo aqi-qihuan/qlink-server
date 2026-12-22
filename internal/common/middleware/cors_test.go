@@ -44,6 +44,9 @@ func TestCorsMiddleware_AllowlistOnly(t *testing.T) {
 		if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
 			t.Fatalf("ACAO = %q, want empty for disallowed origin", got)
 		}
+		if got := w.Header().Get("Access-Control-Allow-Methods"); got != "" {
+			t.Fatalf("ACAM must not be emitted for disallowed origin, got %q", got)
+		}
 	})
 }
 
@@ -61,5 +64,42 @@ func TestCorsMiddleware_DefaultDeny(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
 		t.Fatalf("ACAO = %q, want empty when allowlist unset", got)
+	}
+}
+
+func TestCorsMiddleware_InvalidAllowlistAndPreflight(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// Wildcard / malformed entries must be ignored.
+	t.Setenv("CORS_ALLOWED_ORIGINS", "* , https://good.example/path, https://good.example?x=1, https://good.example")
+
+	r := gin.New()
+	r.Use(CorsMiddleware())
+	r.GET("/x", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+
+	// Exact allowlisted origin still works.
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Origin", "https://good.example")
+	r.ServeHTTP(w, req)
+	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://good.example" {
+		t.Fatalf("ACAO = %q, want exact allowlisted origin", got)
+	}
+
+	// Wildcard origin must not be accepted.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Origin", "*")
+	r.ServeHTTP(w, req)
+	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("wildcard origin must be rejected, got %q", got)
+	}
+
+	// Preflight from disallowed origin must not be allowed.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodOptions, "/x", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("OPTIONS from disallowed origin = %d, want 403", w.Code)
 	}
 }
