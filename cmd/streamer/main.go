@@ -110,7 +110,18 @@ func main() {
 
 	// streamer 无业务 HTTP 端口，单独暴露 8007 供 Prometheus 抓取。
 	metricsMux := http.NewServeMux()
-	metricsMux.Handle("/metrics", telemetry.MetricsHTTPHandler())
+	withRecover := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer func() {
+				if rec := recover(); rec != nil {
+					log.Printf("[streamer] panic serving %s: %v", r.URL.Path, rec)
+					http.Error(w, "internal error", http.StatusInternalServerError)
+				}
+			}()
+			next.ServeHTTP(w, r)
+		})
+	}
+	metricsMux.Handle("/metrics", withRecover(telemetry.MetricsHTTPHandler()))
 	metricsMux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))

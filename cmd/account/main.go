@@ -51,7 +51,7 @@ func main() {
 	redisPort := getEnv("REDIS_PORT", "26379")
 	redisPwd := getEnv("REDIS_PWD", "")
 	rabbitURL := getEnv("RABBITMQ_URL", "")
-	rpcToken := getEnv("RPC_TOKEN", "rpc-token-default")
+	rpcToken := getEnv("RPC_TOKEN", "")
 	shopServiceURL := getEnv("SHOP_SERVICE", "http://localhost:8005")
 	storageType := getEnv("STORAGE_TYPE", "local") // "local" or "rustfs"
 

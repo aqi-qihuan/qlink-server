@@ -55,7 +55,7 @@ func main() {
 	rabbitURL := getEnv("RABBITMQ_URL", "")
 	kafkaBrokers := getEnv("KAFKA_BROKERS", "localhost:29092")
 	accountAddr := getEnv("ACCOUNT_SERVICE", "http://localhost:8001")
-	rpcToken := getEnv("RPC_TOKEN", "rpc-token-default")
+	rpcToken := getEnv("RPC_TOKEN", "")
 
 	// Connect to 3 MySQL datasources (sharded)
 	dsn0 := fmt.Sprintf("%s:%s@tcp(%s:%s)/aqicloud_link_0?charset=utf8mb4&parseTime=True&loc=Local&timeout=5s&readTimeout=30s&writeTimeout=30s", mysqlUser, mysqlPwd, mysqlHost, mysqlPort)

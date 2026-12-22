@@ -1,10 +1,12 @@
 package registry
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 )
@@ -106,23 +108,34 @@ func (r *Registry) Stop() {
 // HTTPHandler returns an HTTP handler for /registry endpoints (health + discovery).
 func (r *Registry) HTTPHandler() http.Handler {
 	mux := http.NewServeMux()
+	requireToken := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, req *http.Request) {
+			expected := os.Getenv("RPC_TOKEN")
+			got := req.Header.Get("rpc-token")
+			if expected == "" || subtle.ConstantTimeCompare([]byte(got), []byte(expected)) != 1 {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			next(w, req)
+		}
+	}
 
 	// GET /registry/health — overall health
-	mux.HandleFunc("/registry/health", func(w http.ResponseWriter, req *http.Request) {
+	mux.HandleFunc("/registry/health", requireToken(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"status": "UP"})
-	})
+	}))
 
 	// GET /registry/services — list all services
-	mux.HandleFunc("/registry/services", func(w http.ResponseWriter, req *http.Request) {
+	mux.HandleFunc("/registry/services", requireToken(func(w http.ResponseWriter, req *http.Request) {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(r.services)
-	})
+	}))
 
 	// GET /registry/instances?name=serviceName — get instances of a service
-	mux.HandleFunc("/registry/instances", func(w http.ResponseWriter, req *http.Request) {
+	mux.HandleFunc("/registry/instances", requireToken(func(w http.ResponseWriter, req *http.Request) {
 		name := req.URL.Query().Get("name")
 		if name == "" {
 			http.Error(w, "missing 'name' query param", http.StatusBadRequest)
@@ -131,7 +144,7 @@ func (r *Registry) HTTPHandler() http.Handler {
 		instances := r.GetInstances(name)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(instances)
-	})
+	}))
 
 	return mux
 }

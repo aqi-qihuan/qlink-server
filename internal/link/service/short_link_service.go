@@ -358,7 +358,9 @@ func (s *ShortLinkService) HandleUpdateShortLink(eventMessage *model.EventMessag
 		if updateReq.Title != "" {
 			updates["title"] = updateReq.Title
 		}
-		if updateReq.Domain != "" {
+		if updateReq.ClearDomain {
+			updates["domain"] = ""
+		} else if updateReq.Domain != "" {
 			if d := normalizeShortDomain(updateReq.Domain); d != "" {
 				updates["domain"] = d
 			}
@@ -366,16 +368,19 @@ func (s *ShortLinkService) HandleUpdateShortLink(eventMessage *model.EventMessag
 		if updateReq.OriginalUrl != "" {
 			updates["original_url"] = updateReq.OriginalUrl
 		}
-		if updateReq.Expired != "" {
+		if updateReq.ClearExpired {
+			updates["expired"] = nil
+		} else if updateReq.Expired != "" {
 			updates["expired"] = parseExpired(updateReq.Expired)
 		}
-		if updateReq.Password != "" {
+		if updateReq.ClearPassword {
+			updates["password"] = ""
+		} else if updateReq.Password != "" {
 			hash, err := bcrypt.GenerateFromPassword([]byte(updateReq.Password), bcrypt.DefaultCost)
 			if err != nil {
-				log.Printf("[MQ] bcrypt hash error: %v", err)
-			} else {
-				updates["password"] = string(hash)
+				return false
 			}
+			updates["password"] = string(hash)
 		}
 		if len(updates) == 0 {
 			return true
@@ -404,7 +409,9 @@ func (s *ShortLinkService) HandleUpdateShortLink(eventMessage *model.EventMessag
 		if updateReq.Title != "" {
 			updates["title"] = updateReq.Title
 		}
-		if updateReq.Domain != "" {
+		if updateReq.ClearDomain {
+			updates["domain"] = ""
+		} else if updateReq.Domain != "" {
 			if d := normalizeShortDomain(updateReq.Domain); d != "" {
 				updates["domain"] = d
 			}
@@ -412,7 +419,9 @@ func (s *ShortLinkService) HandleUpdateShortLink(eventMessage *model.EventMessag
 		if updateReq.OriginalUrl != "" {
 			updates["original_url"] = updateReq.OriginalUrl
 		}
-		if updateReq.Expired != "" {
+		if updateReq.ClearExpired {
+			updates["expired"] = nil
+		} else if updateReq.Expired != "" {
 			updates["expired"] = parseExpired(updateReq.Expired)
 		}
 		if len(updates) == 0 {

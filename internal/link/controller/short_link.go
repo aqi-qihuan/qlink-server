@@ -371,6 +371,16 @@ func (ctrl *ShortLinkController) Update(c *gin.Context) {
 		response.JSON(c, response.BuildError("password must be at most 72 bytes"))
 		return
 	}
+	if req.Domain == "" && int64(req.DomainId) > 0 {
+		var dom struct {
+			Value string `gorm:"column:value"`
+		}
+		if err := ctrl.dbs[0].Table("domain").
+			Where("id = ? AND del = 0 AND (account_no = ? OR account_no = 0)", int64(req.DomainId), loginUser.AccountNo).
+			First(&dom).Error; err == nil {
+			req.Domain = dom.Value
+		}
+	}
 	if ctrl.rmq == nil {
 		response.JSON(c, response.BuildError("message queue unavailable, please retry later"))
 		return
@@ -384,16 +394,19 @@ func (ctrl *ShortLinkController) Update(c *gin.Context) {
 		AccountNo:        loginUser.AccountNo,
 	}
 	content, _ := json.Marshal(map[string]any{
-		"id":           int64(req.ID),
-		"groupId":      int64(req.GroupID),
-		"title":        req.Title,
-		"originalUrl":  req.OriginalUrl,
-		"domain":       req.Domain,
-		"code":         req.Code,
-		"expired":      req.Expired,
-		"password":     req.Password,
-		"passwordHint": req.PasswordHint,
-		"accountNo":    loginUser.AccountNo,
+		"id":            int64(req.ID),
+		"groupId":       int64(req.GroupID),
+		"title":         req.Title,
+		"originalUrl":   req.OriginalUrl,
+		"domain":        req.Domain,
+		"code":          req.Code,
+		"expired":       req.Expired,
+		"password":      req.Password,
+		"passwordHint":  req.PasswordHint,
+		"clearPassword": req.ClearPassword,
+		"clearExpired":  req.ClearExpired,
+		"clearDomain":   req.ClearDomain,
+		"accountNo":     loginUser.AccountNo,
 	})
 	eventMsg.Content = string(content)
 

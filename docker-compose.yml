@@ -5,7 +5,7 @@ services:
     image: mysql:8.4.11
     container_name: qlink-mysql
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}
       TZ: Asia/Shanghai
     ports:
       - "3306:3306"
@@ -14,7 +14,7 @@ services:
       - ./sql:/docker-entrypoint-initdb.d
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_bin
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-root}"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -37,8 +37,8 @@ services:
       - "5672:5672"
       - "15672:15672"
     environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-guest}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-guest}
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?RABBITMQ_DEFAULT_USER is required}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?RABBITMQ_DEFAULT_PASS is required}
       TZ: Asia/Shanghai
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
@@ -77,8 +77,8 @@ services:
       - "9000:9000"
     environment:
       CLICKHOUSE_DB: ${CLICKHOUSE_DB:-visit_stats}
-      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PWD:-}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?CLICKHOUSE_USER is required}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PWD:?CLICKHOUSE_PWD is required}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
       TZ: Asia/Shanghai
 
@@ -90,8 +90,8 @@ services:
       - "9010:9000"
       - "9001:9001"
     environment:
-      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-minioadmin}
-      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-minioadmin}
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY is required}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY is required}
       RUSTFS_ADDRESS: ":9000"
       RUSTFS_CONSOLE_ADDRESS: ":9001"
       RUSTFS_CONSOLE_ENABLE: "true"
@@ -142,16 +142,16 @@ services:
       PORT: "8001"
       MYSQL_HOST: "mysql"
       MYSQL_PORT: "3306"
-      MYSQL_USER: "${MYSQL_USER:-root}"
-      MYSQL_PWD: "${MYSQL_PWD:-root}"
+      MYSQL_USER: "${MYSQL_USER:?MYSQL_USER is required}"
+      MYSQL_PWD: "${MYSQL_PWD:?MYSQL_PWD is required}"
       REDIS_HOST: "redis"
       REDIS_PORT: "6379"
-      RABBITMQ_URL: "amqp://${RABBITMQ_DEFAULT_USER:-guest}:${RABBITMQ_DEFAULT_PASS:-guest}@rabbitmq:5672/"
+      RABBITMQ_URL: "amqp://${RABBITMQ_DEFAULT_USER:?RABBITMQ_DEFAULT_USER is required}:${RABBITMQ_DEFAULT_PASS:?RABBITMQ_DEFAULT_PASS is required}@rabbitmq:5672/"
       STORAGE_TYPE: "rustfs"
       RUSTFS_ENDPOINT: "rustfs:9000"  # 容器内 S3 API 地址
       RUSTFS_BUCKET: "${RUSTFS_BUCKET:-aqicloud-link}"
-      RUSTFS_ACCESS_KEY: "${RUSTFS_ACCESS_KEY:-minioadmin}"
-      RUSTFS_SECRET_KEY: "${RUSTFS_SECRET_KEY:-minioadmin}"
+      RUSTFS_ACCESS_KEY: "${RUSTFS_ACCESS_KEY:?RUSTFS_ACCESS_KEY is required}"
+      RUSTFS_SECRET_KEY: "${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY is required}"
       RUSTFS_PUBLIC_URL: "${RUSTFS_PUBLIC_URL:-http://localhost:9010/aqicloud-link}"
       SMS_PROVIDER: "log"
       SHOP_SERVICE: "http://shop:8005"
@@ -184,11 +184,11 @@ services:
       PORT: "8003"
       MYSQL_HOST: "mysql"
       MYSQL_PORT: "3306"
-      MYSQL_USER: "${MYSQL_USER:-root}"
-      MYSQL_PWD: "${MYSQL_PWD:-root}"
+      MYSQL_USER: "${MYSQL_USER:?MYSQL_USER is required}"
+      MYSQL_PWD: "${MYSQL_PWD:?MYSQL_PWD is required}"
       REDIS_HOST: "redis"
       REDIS_PORT: "6379"
-      RABBITMQ_URL: "amqp://${RABBITMQ_DEFAULT_USER:-guest}:${RABBITMQ_DEFAULT_PASS:-guest}@rabbitmq:5672/"
+      RABBITMQ_URL: "amqp://${RABBITMQ_DEFAULT_USER:?RABBITMQ_DEFAULT_USER is required}:${RABBITMQ_DEFAULT_PASS:?RABBITMQ_DEFAULT_PASS is required}@rabbitmq:5672/"
       KAFKA_BROKERS: "kafka:9092"
       ACCOUNT_SERVICE: "http://account:8001"
       RPC_TOKEN: "rpc-token-default"
@@ -220,8 +220,8 @@ services:
     environment:
       PORT: "8002"
       CLICKHOUSE_ADDR: "clickhouse:8123"
-      CLICKHOUSE_USER: "${CLICKHOUSE_USER:-default}"
-      CLICKHOUSE_PWD: "${CLICKHOUSE_PWD:-}"
+      CLICKHOUSE_USER: "${CLICKHOUSE_USER:?CLICKHOUSE_USER is required}"
+      CLICKHOUSE_PWD: "${CLICKHOUSE_PWD:?CLICKHOUSE_PWD is required}"
       CLICKHOUSE_DB: "${CLICKHOUSE_DB:-visit_stats}"
       TZ: Asia/Shanghai
     depends_on:
@@ -245,11 +245,11 @@ services:
       PORT: "8005"
       MYSQL_HOST: "mysql"
       MYSQL_PORT: "3306"
-      MYSQL_USER: "${MYSQL_USER:-root}"
-      MYSQL_PWD: "${MYSQL_PWD:-root}"
+      MYSQL_USER: "${MYSQL_USER:?MYSQL_USER is required}"
+      MYSQL_PWD: "${MYSQL_PWD:?MYSQL_PWD is required}"
       REDIS_HOST: "redis"
       REDIS_PORT: "6379"
-      RABBITMQ_URL: "amqp://${RABBITMQ_DEFAULT_USER:-guest}:${RABBITMQ_DEFAULT_PASS:-guest}@rabbitmq:5672/"
+      RABBITMQ_URL: "amqp://${RABBITMQ_DEFAULT_USER:?RABBITMQ_DEFAULT_USER is required}:${RABBITMQ_DEFAULT_PASS:?RABBITMQ_DEFAULT_PASS is required}@rabbitmq:5672/"
       # Alipay sandbox (leave empty for mock mode)
       ALI_APP_ID: "${ALI_APP_ID:-}"
       ALI_PRIVATE_KEY: "${ALI_PRIVATE_KEY:-}"
@@ -308,14 +308,13 @@ services:
     environment:
       KAFKA_BROKERS: "kafka:9094"
       REDIS_ADDR: "redis:6379"
-      REDIS_PWD: ""
+      REDIS_PWD: "${REDIS_PWD:?REDIS_PWD is required}"
       CLICKHOUSE_ADDR: "clickhouse:8123"
-      CLICKHOUSE_USER: "${CLICKHOUSE_USER:-default}"
-      CLICKHOUSE_PWD: "${CLICKHOUSE_PWD:-}"
+      CLICKHOUSE_USER: "${CLICKHOUSE_USER:?CLICKHOUSE_USER is required}"
+      CLICKHOUSE_PWD: "${CLICKHOUSE_PWD:?CLICKHOUSE_PWD is required}"
       CLICKHOUSE_DB: "${CLICKHOUSE_DB:-visit_stats}"
       AMAP_API_KEY: "${AMAP_API_KEY:-}"
       TZ: "Asia/Shanghai"
-      TZ: Asia/Shanghai
     depends_on:
       kafka:
         condition: service_started

@@ -36,15 +36,15 @@ func RunHTTPServer(parent context.Context, srv *http.Server, cleanups ...func())
 
 	go func() {
 		<-ctx.Done()
-		for _, cleanup := range cleanups {
-			if cleanup != nil {
-				cleanup()
-			}
-		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			log.Printf("[HTTP] graceful shutdown failed: %v", err)
+		}
+		for _, cleanup := range cleanups {
+			if cleanup != nil {
+				cleanup()
+			}
 		}
 	}()
 
