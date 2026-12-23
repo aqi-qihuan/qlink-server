@@ -242,7 +242,7 @@ func (s *ABTestService) Start(id int64, accountNo int64, req *request.StartABTes
 	if req.StartTime != nil {
 		t.StartTime = req.StartTime
 	} else {
-		now := time.Now()
+		now := time.Now().Truncate(time.Second)
 		t.StartTime = &now
 	}
 	if err := s.repo.Update(t); err != nil {
@@ -276,14 +276,14 @@ func (s *ABTestService) Stop(id int64, accountNo int64, req *request.StopABTestR
 	return response.BuildSuccessData(s.toVO(t))
 }
 
-// Delete soft-deletes an AB test (draft only).
+// Delete soft-deletes an AB test. A running test must be stopped first.
 func (s *ABTestService) Delete(id int64, accountNo int64) *response.JsonData {
 	t, errResp := s.findOwned(id, accountNo)
 	if errResp != nil {
 		return errResp
 	}
-	if t.Status != "draft" {
-		return response.BuildError("only draft AB tests can be deleted")
+	if t.Status == "running" {
+		return response.BuildError("stop AB test before deleting")
 	}
 	if err := s.repo.Delete(id); err != nil {
 		return response.BuildError(err.Error())

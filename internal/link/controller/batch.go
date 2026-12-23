@@ -99,7 +99,10 @@ func (ctrl *BatchController) Delete(c *gin.Context) {
 			log.Printf("[BatchDelete] delete id=%d failed: %v", id, result.Error)
 			failed++
 		} else {
-			deleted += int(result.RowsAffected)
+			// The async del_mapping consumer may have already soft-deleted the
+			// row, making RowsAffected=0 even though deletion succeeded. The
+			// lookup + publish above already proved this ID was deleted.
+			deleted++
 		}
 	}
 

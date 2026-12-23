@@ -52,8 +52,7 @@ RUN apk --no-cache add \
         ca-certificates \
         tzdata \
     && cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
-    && echo "Asia/Shanghai" > /etc/timezone \
-    && apk del tzdata
+    && echo "Asia/Shanghai" > /etc/timezone
 
 # �?root 用户运行
 RUN addgroup -S app && adduser -S app -G app

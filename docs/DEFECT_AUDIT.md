@@ -18,6 +18,8 @@
 | P1（31 项） | **31/31 已处理并上线**（含 P1-18 编辑域名透传与 P2-5 清空字段契约） | `qlink-server@82857e5`、`qlink-web@23df6a8` |
 | P2（25 项） | **25/25 已修复并上线**（含 update clear 字段/域名同步、仓库 compose 移除弱默认凭据、registry HTTP 鉴权、停机顺序与 metrics recovery） | 本轮 P2 提交 + 收尾提交 |
 
+E2E 回归追加修复（2026-12-23）：前端 `ShortChainMain` props 响应式丢失；批量删除与 MQ 并发导致 `deleted` 计数为 0；AB 启动时间 MySQL 秒级四舍五入导致立即分发不生效；AB 停止后无法删除；运行镜像删除 `tzdata` 导致 `TZ=Asia/Shanghai` 退化为 UTC；URL 安全检查超时阻塞建链。已全部修复并复测通过。
+
 线上验证：7 服务 `/readyz` 与 `/health` 全部 200，`web=200`；Go 全量测试、`go vet`、前端 typecheck/27 单测/build 全绿；受保护镜像 `jlesage/firefox:latest`、`redis/redis-stack-server:latest` 未动。历史回滚 tag 已于 2026-12-22 清理，当前仅保留 7 个 `qlink/app-<svc>:hardening2`（回滚按 git commit 重建）。
 
 ---

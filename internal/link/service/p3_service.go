@@ -28,7 +28,7 @@ func NewURLSafeChecker() *URLSafeChecker {
 		allowPrivate: strings.EqualFold(os.Getenv("URL_SAFE_CHECK_ALLOW_PRIVATE"), "true"),
 	}
 	c.client = &http.Client{
-		Timeout: 10 * time.Second,
+		Timeout: 3 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return fmt.Errorf("too many redirects")
