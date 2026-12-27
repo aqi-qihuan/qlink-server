@@ -1,6 +1,8 @@
 package interceptor
 
 import (
+	"net/http"
+
 	"github.com/aqi/qlink-server/internal/common/enums"
 	"github.com/aqi/qlink-server/internal/common/model"
 	"github.com/aqi/qlink-server/internal/common/response"
@@ -23,14 +25,12 @@ func LoginInterceptor() gin.HandlerFunc {
 		// access logs, browser history and referrers.
 		token := c.GetHeader("token")
 		if token == "" {
-			response.JSON(c, response.BuildResult(enums.ACCOUNT_UNLOGIN))
-			c.Abort()
+			c.AbortWithStatusJSON(http.StatusUnauthorized, response.BuildResult(enums.ACCOUNT_UNLOGIN))
 			return
 		}
 		loginUser, err := util.ParseToken(token)
 		if err != nil {
-			response.JSON(c, response.BuildResult(enums.ACCOUNT_UNLOGIN))
-			c.Abort()
+			c.AbortWithStatusJSON(http.StatusUnauthorized, response.BuildResult(enums.ACCOUNT_UNLOGIN))
 			return
 		}
 		c.Set(loginUserKey, loginUser)

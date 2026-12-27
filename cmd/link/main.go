@@ -18,6 +18,7 @@ import (
 	"github.com/aqi/qlink-server/internal/common/scheduler"
 	"github.com/aqi/qlink-server/internal/common/telemetry"
 	"github.com/aqi/qlink-server/internal/common/util"
+	"github.com/aqi/qlink-server/internal/guest"
 	"github.com/aqi/qlink-server/internal/link/config"
 	"github.com/aqi/qlink-server/internal/link/controller"
 	"github.com/aqi/qlink-server/internal/link/listener"
@@ -167,6 +168,25 @@ func main() {
 
 	// Preview page (public)
 	r.GET("/preview/:code", linkPublicCtrl.Preview)
+
+	// Guest-first L0 demo layer: explicit fail-closed whitelist, no real data.
+	guestCfg := guest.ConfigFromEnv()
+	guestCtrl := guest.NewController(guestCfg)
+	guestGroup := r.Group("/api/guest/v1")
+	{
+		guestGroup.Use(
+			guest.EnabledMiddleware(guestCfg),
+			middleware.RedisRateLimiterWithPrefix(rdb, "ratelimit:guest:read:", guestCfg.ReadRatePerMin, time.Minute),
+		)
+		guestGroup.GET("/config", guestCtrl.Config)
+		guestGroup.GET("/sample/links", guestCtrl.SampleLinks)
+		guestGroup.GET("/sample/stats", guestCtrl.SampleStats)
+		guestGroup.GET("/sample/abtest", guestCtrl.SampleABTest)
+		guestGroup.GET("/sample/account", guestCtrl.SampleAccount)
+		guestGroup.POST("/ask",
+			middleware.RedisRateLimiterWithPrefix(rdb, "ratelimit:guest:ai:", guestCfg.AIRatePerMin, time.Minute),
+			guestCtrl.Ask)
+	}
 
 	// API routes
 	api := r.Group("/api")

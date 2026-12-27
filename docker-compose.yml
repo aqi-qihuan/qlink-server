@@ -181,6 +181,7 @@ services:
     ports:
       - "8003:8003"
     environment:
+      GUEST_DEMO_ENABLED: "${GUEST_DEMO_ENABLED:-false}"
       PORT: "8003"
       MYSQL_HOST: "mysql"
       MYSQL_PORT: "3306"
@@ -191,7 +192,7 @@ services:
       RABBITMQ_URL: "amqp://${RABBITMQ_DEFAULT_USER:?RABBITMQ_DEFAULT_USER is required}:${RABBITMQ_DEFAULT_PASS:?RABBITMQ_DEFAULT_PASS is required}@rabbitmq:5672/"
       KAFKA_BROKERS: "kafka:9092"
       ACCOUNT_SERVICE: "http://account:8001"
-      RPC_TOKEN: "rpc-token-default"
+      RPC_TOKEN: "${RPC_TOKEN:?RPC_TOKEN is required}"
       ALERT_TYPE: "log"
       # ALERT_WEBHOOK_URL: "https://oapi.dingtalk.com/robot/send?access_token=xxx"
       TZ: Asia/Shanghai
