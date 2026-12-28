@@ -31,7 +31,7 @@ func DefaultConfig() Config {
 		RetentionHours: 24,
 		MaxDrafts:      20,
 		SampleDomain:   "example.invalid",
-		ReadRatePerMin: 60,
+		ReadRatePerMin: 120,
 		AIRatePerMin:   10,
 		FeatureScope: []string{
 			"browse_samples", "create_local_draft", "delete_local_draft",
