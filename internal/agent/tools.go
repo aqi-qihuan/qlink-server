@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -39,7 +42,7 @@ var ToolSpecs = []ToolSpec{
 			"required":             []string{"originalUrl"},
 			"additionalProperties": false,
 		},
-		Constraints: []string{"必须携带合法 token", "消耗账号流量包", "目标地址仅允许 http/https"},
+		Constraints: []string{"必须携带合法 token", "消耗账号流量包", "目标地址仅允许 http/https", "写工具账号级限流 30 次/分", "支持 idempotencyKey 幂等重放 10 分钟"},
 	},
 	{
 		Name:        "link_resolve",
@@ -102,12 +105,13 @@ var ToolSpecs = []ToolSpec{
 						"additionalProperties": false,
 					},
 				},
-				"dryRun": map[string]any{"type": "boolean", "description": "仅校验不创建"},
+				"dryRun":         map[string]any{"type": "boolean", "description": "仅校验不创建"},
+				"idempotencyKey": map[string]any{"type": "string", "description": "可选幂等键（8-128 位字母数字-_），10 分钟内重放返回首次结果"},
 			},
 			"required":             []string{"drafts"},
 			"additionalProperties": false,
 		},
-		Constraints: []string{"必须携带合法 token 与用户显式迁移意图", "最多 20 条", "仅接受 http/https", "单条失败不影响其余草稿"},
+		Constraints: []string{"必须携带合法 token 与用户显式迁移意图", "最多 20 条", "仅接受 http/https", "单条失败不影响其余草稿", "写工具账号级限流 30 次/分", "支持 idempotencyKey 幂等重放 10 分钟"},
 	},
 	{
 		Name:        "link_search_by_intent",
@@ -138,23 +142,108 @@ var toolNames = func() map[string]bool {
 
 // Handler exposes the MCP / Function Calling surface of an already authenticated account.
 type Handler struct {
-	db       *gorm.DB
-	dbs      []*gorm.DB
-	rdb      *redis.Client
-	selfBase string
-	dataBase string
-	client   *http.Client
-	subs     *SubscriptionManager
+	db         *gorm.DB
+	dbs        []*gorm.DB
+	rdb        *redis.Client
+	selfBase   string
+	dataBase   string
+	client     *http.Client
+	subs       *SubscriptionManager
+	readLimit  int
+	writeLimit int
 }
 
 func NewHandler(db *gorm.DB, dbs []*gorm.DB, rdb *redis.Client, selfBase, dataBase string, subs *SubscriptionManager) *Handler {
 	return &Handler{
 		db: db, dbs: dbs, rdb: rdb,
-		selfBase: strings.TrimRight(selfBase, "/"),
-		dataBase: strings.TrimRight(dataBase, "/"),
-		client:   &http.Client{Timeout: 10 * 1000000000}, // 10s
-		subs:     subs,
+		selfBase:  strings.TrimRight(selfBase, "/"),
+		dataBase:  strings.TrimRight(dataBase, "/"),
+		client:    &http.Client{Timeout: 10 * time.Second}, // 10s
+		subs:      subs,
+		readLimit: 120, writeLimit: 30,
 	}
+}
+
+// SetRateLimits configures per-account agent tool limits (requests per minute).
+func (h *Handler) SetRateLimits(readPerMin, writePerMin int) {
+	if readPerMin > 0 {
+		h.readLimit = readPerMin
+	}
+	if writePerMin > 0 {
+		h.writeLimit = writePerMin
+	}
+}
+
+func isWriteTool(name string) bool {
+	return name == "link_create" || name == "link_disable" || name == "guest_drafts_migrate"
+}
+
+// allowRate enforces a per-account fixed-window limit, fail-open only if Redis is unavailable.
+func (h *Handler) allowRate(accountNo int64, tool string) bool {
+	if h.rdb == nil {
+		return true
+	}
+	bucket, limit := "read", h.readLimit
+	if isWriteTool(tool) {
+		bucket, limit = "write", h.writeLimit
+	}
+	if limit <= 0 {
+		return true
+	}
+	key := fmt.Sprintf("qlink:ratelimit:agent:%s:%d:%d", bucket, accountNo, time.Now().Unix()/60)
+	cnt, err := h.rdb.Incr(context.Background(), key).Result()
+	if err != nil {
+		return true
+	}
+	if cnt == 1 {
+		_ = h.rdb.Expire(context.Background(), key, 2*time.Minute).Err()
+	}
+	return cnt <= int64(limit)
+}
+
+func validIdemKey(k string) bool {
+	if len(k) < 8 || len(k) > 128 {
+		return false
+	}
+	for _, r := range k {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func idemRedisKey(accountNo int64, tool, key string) string {
+	return fmt.Sprintf("qlink:agent:idem:%d:%s:%s", accountNo, tool, key)
+}
+
+func (h *Handler) getIdem(accountNo int64, tool, key string) (gin.H, bool) {
+	if h.rdb == nil {
+		return nil, false
+	}
+	raw, err := h.rdb.Get(context.Background(), idemRedisKey(accountNo, tool, key)).Result()
+	if err != nil || raw == "" {
+		return nil, false
+	}
+	var out gin.H
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, false
+	}
+	if data, ok := out["data"].(map[string]any); ok {
+		data["idempotentReplay"] = true
+	}
+	return out, true
+}
+
+func (h *Handler) setIdem(accountNo int64, tool, key string, result gin.H) {
+	if h.rdb == nil {
+		return
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return
+	}
+	_ = h.rdb.Set(context.Background(), idemRedisKey(accountNo, tool, key), string(raw), 10*time.Minute).Err()
 }
 
 // ToolEnvelope wraps every real-data tool result with non-sample and mode markers.
@@ -163,6 +252,14 @@ func ToolEnvelope(data any) gin.H {
 		"code": 0, "data": data, "msg": "",
 		"sample": false, "mode": "tool",
 		"notice": "AGI 工具调用：真实账号数据，受 token 授权与审计约束",
+	}
+}
+
+func ToolRateLimitError() gin.H {
+	return gin.H{
+		"code": -1, "data": nil, "msg": "rate limit exceeded, please retry later",
+		"sample": false, "mode": "tool",
+		"notice": "AGI 工具调用触发账号级限流（写 30/min、读 120/min）",
 	}
 }
 
@@ -181,6 +278,7 @@ func (h *Handler) GetTools(c *gin.Context) {
 		"data": gin.H{
 			"server": "stardust-link-agent", "protocolVersion": "2025-06-18",
 			"sample": false, "mode": "tool", "tools": ToolSpecs,
+			"limits": gin.H{"readPerMin": h.readLimit, "writePerMin": h.writeLimit, "idempotencyTtlSeconds": 600},
 		},
 		"msg": "", "sample": false, "mode": "tool",
 	})
@@ -196,6 +294,10 @@ func (h *Handler) Call(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, ToolError("unknown tool name"))
 		return
 	}
+	if !h.allowRate(interceptorAccount(c), req.Name) {
+		c.JSON(http.StatusTooManyRequests, ToolRateLimitError())
+		return
+	}
 	c.JSON(http.StatusOK, h.execute(c, req.Name, req.Arguments))
 }
 
@@ -204,6 +306,10 @@ func (h *Handler) toolAlias(name string) gin.HandlerFunc {
 		var args map[string]any
 		if err := c.ShouldBindJSON(&args); err != nil {
 			c.JSON(http.StatusBadRequest, ToolError("invalid arguments"))
+			return
+		}
+		if !h.allowRate(interceptorAccount(c), name) {
+			c.JSON(http.StatusTooManyRequests, ToolRateLimitError())
 			return
 		}
 		result := h.execute(c, name, args)
@@ -255,6 +361,12 @@ func (h *Handler) MCP(c *gin.Context) {
 		args, _ := req.Params["arguments"].(map[string]any)
 		if !toolNames[name] {
 			rpcErr(-32602, "unknown tool: "+name)
+			return
+		}
+		if !h.allowRate(interceptorAccount(c), name) {
+			res := ToolRateLimitError()
+			text, _ := json.Marshal(res)
+			rpcOK(gin.H{"content": []gin.H{{"type": "text", "text": string(text)}}, "structuredContent": res, "isError": true})
 			return
 		}
 		res := h.execute(c, name, args)

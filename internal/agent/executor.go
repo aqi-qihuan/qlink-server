@@ -17,10 +17,40 @@ import (
 	"gorm.io/gorm"
 )
 
+func interceptorAccount(c *gin.Context) int64 {
+	if u := interceptor.GetLoginUser(c); u != nil {
+		return u.AccountNo
+	}
+	return 0
+}
+
 func (h *Handler) execute(c *gin.Context, name string, args map[string]any) gin.H {
 	if args == nil {
 		args = map[string]any{}
 	}
+	loginUser := interceptor.GetLoginUser(c)
+	if loginUser == nil {
+		return ToolError("authentication required")
+	}
+	if name == "link_create" || name == "guest_drafts_migrate" {
+		if key := strArg(args, "idempotencyKey"); key != "" {
+			if !validIdemKey(key) {
+				return ToolError("idempotencyKey must be 8-128 chars of [A-Za-z0-9_-]")
+			}
+			if cached, ok := h.getIdem(loginUser.AccountNo, name, key); ok {
+				return cached
+			}
+			res := h.dispatchTool(c, name, args)
+			if fmt.Sprint(res["code"]) == "0" {
+				h.setIdem(loginUser.AccountNo, name, key, res)
+			}
+			return res
+		}
+	}
+	return h.dispatchTool(c, name, args)
+}
+
+func (h *Handler) dispatchTool(c *gin.Context, name string, args map[string]any) gin.H {
 	loginUser := interceptor.GetLoginUser(c)
 	if loginUser == nil {
 		return ToolError("authentication required")
@@ -200,11 +230,15 @@ func (h *Handler) toolLinkCreate(accountNo int64, token string, args map[string]
 	}
 	data, _ := resp["data"].(map[string]any)
 	code := fmt.Sprint(data["code"])
-	_ = UpsertSemantic(h.db, accountNo, code, url, semanticFromArgs(args))
+	sem := semanticFromArgs(args)
+	if len(sem.TargetSignature) != 64 {
+		sem.TargetSignature = TargetSignature(url)
+	}
+	_ = UpsertSemantic(h.db, accountNo, code, url, sem)
 	return ToolEnvelope(gin.H{
 		"code": code, "groupId": groupId, "title": body["title"],
-		"originalUrl": url, "targetSignature": TargetSignature(url),
-		"semantic": semanticFromArgs(args),
+		"originalUrl": url, "targetSignature": sem.TargetSignature,
+		"semantic": sem,
 	})
 }
 

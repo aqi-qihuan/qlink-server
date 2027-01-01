@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -195,6 +196,7 @@ func main() {
 	agentHandler := agent.NewHandler(db0, dbs, rdb,
 		getEnv("LINK_SELF_BASE", "http://127.0.0.1:"+port),
 		getEnv("DATA_SERVICE", "http://127.0.0.1:8002"), subs)
+	agentHandler.SetRateLimits(getEnvInt("AGENT_READ_RATE_PER_MIN", 120), getEnvInt("AGENT_WRITE_RATE_PER_MIN", 30))
 
 	// Guest-first L0 demo layer: explicit fail-closed whitelist, no real data.
 	guestCfg := guest.ConfigFromEnv()
@@ -309,6 +311,7 @@ func main() {
 					subsGroup.GET("/list", subs.List)
 					subsGroup.POST("/del", subs.Delete)
 					subsGroup.GET("/stream", subs.Stream)
+					subsGroup.GET("/deliveries", subs.ListDeliveries)
 				}
 			}
 
@@ -339,6 +342,11 @@ func main() {
 		Interval: 10 * time.Second,
 		Handler:  func() { subs.DispatchOnce(context.Background()) },
 	})
+	sched.Register(&scheduler.Task{
+		Name:     "agentDeliveryCleanup",
+		Interval: 6 * time.Hour,
+		Handler:  func() { subs.CleanupDeliveryLogs(30) },
+	})
 	sched.Start()
 
 	// Service Registry (replaces Nacos)
@@ -354,6 +362,13 @@ func main() {
 	if err := commonconfig.RunHTTPServer(context.Background(), srv, reg.Stop, sched.Stop); err != nil {
 		log.Fatalf("server start failed: %v", err)
 	}
+}
+
+func getEnvInt(key string, defaultVal int) int {
+	if v, err := strconv.Atoi(os.Getenv(key)); err == nil && v > 0 {
+		return v
+	}
+	return defaultVal
 }
 
 func getEnv(key, defaultVal string) string {

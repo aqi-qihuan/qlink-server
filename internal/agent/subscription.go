@@ -269,6 +269,38 @@ func (m *SubscriptionManager) queryEvents(ctx context.Context, accountNo int64, 
 	return out, rows.Err()
 }
 
+// ListDeliveries serves GET /api/agent/v1/subscriptions/deliveries for audit/retry inspection.
+func (m *SubscriptionManager) ListDeliveries(c *gin.Context) {
+	user := interceptor.GetLoginUser(c)
+	if user == nil {
+		c.JSON(http.StatusUnauthorized, subError("authentication required"))
+		return
+	}
+	subID, _ := strconv.ParseUint(c.Query("subscriptionId"), 10, 64)
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	tx := m.db.Where("account_no = ?", user.AccountNo)
+	if subID > 0 {
+		tx = tx.Where("subscription_id = ?", subID)
+	}
+	var rows []EventDeliveryLog
+	if err := tx.Order("id DESC").Limit(limit).Find(&rows).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, subError("query deliveries failed"))
+		return
+	}
+	c.JSON(http.StatusOK, subEnvelope(rows))
+}
+
+// CleanupDeliveryLogs keeps delivery audit logs bounded (default 30 days).
+func (m *SubscriptionManager) CleanupDeliveryLogs(days int) {
+	if days <= 0 {
+		days = 30
+	}
+	_ = m.db.Where("delivered_at < ?", time.Now().AddDate(0, 0, -days)).Delete(&EventDeliveryLog{}).Error
+}
+
 // Stream handles GET /api/agent/v1/subscriptions/stream (SSE with token header).
 // Clients use fetch + ReadableStream (not native EventSource, which cannot set headers).
 func (m *SubscriptionManager) Stream(c *gin.Context) {
