@@ -50,7 +50,10 @@ type EventDeliveryLog struct {
 	DeliveredAt    time.Time `gorm:"column:delivered_at;autoCreateTime" json:"delivered_at"`
 }
 
-func (EventDeliveryLog) TableName() string { return "aqicloud_link_0.agent_event_delivery_log" }
+// deliveryLogTable is fully qualified for MySQL; unit tests override it.
+var deliveryLogTable = "aqicloud_link_0.agent_event_delivery_log"
+
+func (EventDeliveryLog) TableName() string { return deliveryLogTable }
 
 // VisitEvent is the normalized ClickHouse visit stream payload for external agents.
 type VisitEvent struct {
@@ -81,9 +84,21 @@ type SubscriptionManager struct {
 }
 
 func NewSubscriptionManager(db *gorm.DB, ch clickhouse.Conn, rdb *redis.Client, allowPrivate bool) *SubscriptionManager {
+	client := &http.Client{Timeout: 6 * time.Second}
+	// SSRF hardening: every redirect hop is re-validated with the same
+	// public-host policy, so a public endpoint cannot 302 into intranet.
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return fmt.Errorf("too many redirects")
+		}
+		if _, err := ValidateWebhookURL(req.URL.String(), allowPrivate); err != nil {
+			return fmt.Errorf("redirect blocked: %w", err)
+		}
+		return nil
+	}
 	return &SubscriptionManager{
 		db: db, ch: ch, rdb: rdb, allowPriv: allowPrivate,
-		client: &http.Client{Timeout: 6 * time.Second},
+		client: client,
 	}
 }
 
@@ -241,7 +256,7 @@ func (m *SubscriptionManager) queryEvents(ctx context.Context, accountNo int64, 
 	rows, err := m.ch.Query(ctx, `SELECT code, referer, is_new, account_no, province, city, ip,
 		browser_name, os, device_type, pv, uv, start_time, end_time, ts
 		FROM visit_stats.visit_stats FINAL
-		WHERE account_no = ? AND ts > ? ORDER BY ts LIMIT ?`,
+		WHERE account_no = ? AND ts >= ? ORDER BY ts LIMIT ?`,
 		accountNo, cursor, limit)
 	if err != nil {
 		return nil, err
@@ -293,6 +308,25 @@ func (m *SubscriptionManager) ListDeliveries(c *gin.Context) {
 	c.JSON(http.StatusOK, subEnvelope(rows))
 }
 
+// recentDeliveredIDs returns SUCCESS event IDs delivered recently for a
+// subscription, used to dedupe same-second events around the cursor.
+func (m *SubscriptionManager) recentDeliveredIDs(ctx context.Context, subID uint64) map[string]bool {
+	out := map[string]bool{}
+	if m.db == nil {
+		return out
+	}
+	since := time.Now().Add(-24 * time.Hour)
+	rows := []EventDeliveryLog{}
+	if err := m.db.Where("subscription_id = ? AND status = ? AND delivered_at > ?", subID, "SUCCESS", since).
+		Order("id DESC").Limit(1000).Find(&rows).Error; err != nil {
+		return out
+	}
+	for _, r := range rows {
+		out[r.EventID] = true
+	}
+	return out
+}
+
 // CleanupDeliveryLogs keeps delivery audit logs bounded (default 30 days).
 func (m *SubscriptionManager) CleanupDeliveryLogs(days int) {
 	if days <= 0 {
@@ -315,6 +349,7 @@ func (m *SubscriptionManager) Stream(c *gin.Context) {
 			cursor = v
 		}
 	}
+	seen := map[string]bool{}
 	c.Header("Content-Type", "text/event-stream; charset=utf-8")
 	c.Header("Cache-Control", "no-cache, no-transform")
 	c.Header("Connection", "keep-alive")
@@ -332,6 +367,10 @@ func (m *SubscriptionManager) Stream(c *gin.Context) {
 		events, err := m.queryEvents(c.Request.Context(), user.AccountNo, cursor, 50)
 		if err == nil {
 			for _, e := range events {
+				if seen[e.EventID] {
+					continue
+				}
+				seen[e.EventID] = true
 				b, _ := json.Marshal(e)
 				_, _ = fmt.Fprintf(c.Writer, "event: visit\nid: %s\ndata: %s\n\n", e.EventID, b)
 				if ts := strings.SplitN(e.EventID, "-", 2); len(ts) == 2 {
@@ -405,17 +444,30 @@ func (m *SubscriptionManager) DispatchOnce(ctx context.Context) {
 		byAccount[s.AccountNo] = append(byAccount[s.AccountNo], s)
 	}
 	for accountNo, list := range byAccount {
+		// First-time subscriptions start at the current max(ts): a new webhook
+		// receives events created after it, without replaying full history.
+		for i := range list {
+			if list[i].LastCursor == 0 {
+				var maxTS uint64
+				_ = m.ch.QueryRow(ctx, `SELECT coalesce(max(ts), 0) FROM visit_stats.visit_stats FINAL WHERE account_no = ?`, accountNo).Scan(&maxTS)
+				_ = m.db.Model(&EventSubscription{}).Where("id = ?", list[i].ID).Update("last_cursor", maxTS).Error
+				list[i].LastCursor = maxTS
+			}
+		}
 		minCursor := uint64(0)
 		for _, s := range list {
 			if s.LastCursor > minCursor {
 				minCursor = s.LastCursor
 			}
 		}
-		events, err := m.queryEvents(ctx, accountNo, minCursor, 50)
+		// Inclusive lower bound + per-subscription SUCCESS dedupe so
+		// same-second rows are no longer dropped by the cursor.
+		events, err := m.queryEvents(ctx, accountNo, minCursor, 200)
 		if err != nil || len(events) == 0 {
 			continue
 		}
 		for _, sub := range list {
+			delivered := m.recentDeliveredIDs(ctx, sub.ID)
 			newCursor := sub.LastCursor
 			for _, ev := range events {
 				parts := strings.SplitN(ev.EventID, "-", 2)
@@ -423,7 +475,7 @@ func (m *SubscriptionManager) DispatchOnce(ctx context.Context) {
 					continue
 				}
 				ts, _ := strconv.ParseUint(parts[1], 10, 64)
-				if ts <= sub.LastCursor {
+				if ts < sub.LastCursor || delivered[ev.EventID] {
 					continue
 				}
 				status, errMsg := m.deliverOne(sub, ev)
