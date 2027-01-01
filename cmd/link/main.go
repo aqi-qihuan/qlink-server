@@ -7,8 +7,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/joho/godotenv"
 
+	"github.com/aqi/qlink-server/internal/agent"
 	"github.com/aqi/qlink-server/internal/common/alert"
 	commonconfig "github.com/aqi/qlink-server/internal/common/config"
 	"github.com/aqi/qlink-server/internal/common/interceptor"
@@ -169,6 +171,31 @@ func main() {
 	// Preview page (public)
 	r.GET("/preview/:code", linkPublicCtrl.Preview)
 
+	// ClickHouse for AGI event stream subscriptions (best-effort; dispatcher no-op if unavailable).
+	chAddr := getEnv("CLICKHOUSE_ADDR", "clickhouse:8123")
+	chConn, chErr := clickhouse.Open(&clickhouse.Options{
+		Addr: []string{chAddr},
+		Auth: clickhouse.Auth{
+			Database: getEnv("CLICKHOUSE_DB", "visit_stats"),
+			Username: getEnv("CLICKHOUSE_USER", "default"),
+			Password: getEnv("CLICKHOUSE_PWD", ""),
+		},
+		Protocol:    clickhouse.HTTP,
+		DialTimeout: 10 * time.Second,
+	})
+	if chErr != nil {
+		log.Printf("[WARN] ClickHouse unavailable for event stream: %v", chErr)
+	} else if err := chConn.Ping(context.Background()); err != nil {
+		log.Printf("[WARN] ClickHouse ping failed for event stream: %v", err)
+		chConn = nil
+	}
+
+	// AGI toolization: Webhook / Stream subscriptions + MCP / Function Calling gateway.
+	subs := agent.NewSubscriptionManager(db0, chConn, rdb, getEnv("AGENT_WEBHOOK_ALLOW_PRIVATE", "false") == "true")
+	agentHandler := agent.NewHandler(db0, dbs, rdb,
+		getEnv("LINK_SELF_BASE", "http://127.0.0.1:"+port),
+		getEnv("DATA_SERVICE", "http://127.0.0.1:8002"), subs)
+
 	// Guest-first L0 demo layer: explicit fail-closed whitelist, no real data.
 	guestCfg := guest.ConfigFromEnv()
 	guestCtrl := guest.NewController(guestCfg)
@@ -186,6 +213,8 @@ func main() {
 		guestGroup.POST("/ask",
 			middleware.RedisRateLimiterWithPrefix(rdb, "ratelimit:guest:ai:", guestCfg.AIRatePerMin, time.Minute),
 			guestCtrl.Ask)
+		guestGroup.GET("/tools", guestCtrl.GuestTools)
+		guestGroup.POST("/tools/call", guestCtrl.GuestToolCall)
 	}
 
 	// API routes
@@ -267,6 +296,22 @@ func main() {
 			}
 
 			// P3: Brand Configuration
+			// AGI tools (401 fail-closed via LoginInterceptor; real account data only)
+			ag := auth.Group("/agent/v1")
+			{
+				ag.GET("/tools", agentHandler.GetTools)
+				ag.POST("/call", agentHandler.Call)
+				ag.POST("/mcp", agentHandler.MCP)
+				agentHandler.RegisterToolAliases(ag)
+				subsGroup := ag.Group("/subscriptions")
+				{
+					subsGroup.POST("/create", subs.Create)
+					subsGroup.GET("/list", subs.List)
+					subsGroup.POST("/del", subs.Delete)
+					subsGroup.GET("/stream", subs.Stream)
+				}
+			}
+
 			brand := auth.Group("/brand_config/v1")
 			{
 				brand.POST("/save", brandCtrl.Save)
@@ -288,6 +333,11 @@ func main() {
 		Name:     "linkTableReconcile",
 		Interval: 6 * time.Hour,
 		Handler:  shortLinkSvc.ReconcileLinkTables,
+	})
+	sched.Register(&scheduler.Task{
+		Name:     "agentEventDispatch",
+		Interval: 10 * time.Second,
+		Handler:  func() { subs.DispatchOnce(context.Background()) },
 	})
 	sched.Start()
 

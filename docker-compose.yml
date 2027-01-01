@@ -181,6 +181,11 @@ services:
     ports:
       - "8003:8003"
     environment:
+      DATA_SERVICE: "http://data:8002"
+      CLICKHOUSE_ADDR: "clickhouse:8123"
+      CLICKHOUSE_USER: "${CLICKHOUSE_USER:?CLICKHOUSE_USER is required}"
+      CLICKHOUSE_PWD: "${CLICKHOUSE_PWD:?CLICKHOUSE_PWD is required}"
+      CLICKHOUSE_DB: "${CLICKHOUSE_DB:-visit_stats}"
       GUEST_DEMO_ENABLED: "${GUEST_DEMO_ENABLED:-false}"
       PORT: "8003"
       MYSQL_HOST: "mysql"

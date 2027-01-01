@@ -55,6 +55,7 @@ var migrations = []string{
 	// 幂等商品种子：修复运行库 product 被覆盖成单一免费档的问题。
 	// 表名带 aqicloud_shop. 库前缀（normalizeSQL 会剔除 USE 语句）。
 	"35_product_seed.sql",
+	"37_agent_ai.sql",
 }
 
 // migrationLedgerDB holds schema_migrations. All migrations share one connection,

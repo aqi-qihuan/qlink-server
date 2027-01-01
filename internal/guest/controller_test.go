@@ -88,3 +88,39 @@ func TestGuestAskControlledEnumAndMode(t *testing.T) {
 		t.Fatalf("uncontrolled question = %d, want 400", w.Code)
 	}
 }
+
+func TestGuestToolsSampleOnly(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	ctrl := NewController(cfg)
+	r.GET("/api/guest/v1/tools", ctrl.GuestTools)
+	r.POST("/api/guest/v1/tools/call", ctrl.GuestToolCall)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/guest/v1/tools", nil))
+	var body map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	if w.Code != 200 || body["sample"] != true {
+		t.Fatalf("guest tools must be sample:true: %s", w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/guest/v1/tools/call", bytes.NewBufferString(`{"name":"sample_intent_search","arguments":{"intent":"docs"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	data := body["data"].(map[string]any)
+	if w.Code != 200 || body["sample"] != true || data["mode"] != "rule" || data["count"].(float64) != 1 {
+		t.Fatalf("guest tool call failed: %s", w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/guest/v1/tools/call", bytes.NewBufferString(`{"name":"link_create","arguments":{}}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != 400 {
+		t.Fatalf("real tool names must be rejected for guest: %d", w.Code)
+	}
+}

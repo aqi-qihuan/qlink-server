@@ -134,3 +134,57 @@ func (ctrl *Controller) Ask(c *gin.Context) {
 		Notice:   "演示模式：由规则/模板生成，未调用大模型",
 	})
 }
+
+// GuestTools returns the L0-only MCP/Function Calling catalog.
+// Every response carries sample:true; no real business endpoint is referenced.
+func (ctrl *Controller) GuestTools(c *gin.Context) {
+	writeSample(c, gin.H{
+		"mode":   "rule",
+		"notice": "游客工具目录仅提供 L0 示例能力；真实操作需登录后使用 /api/agent/v1/*（401 fail-closed）",
+		"tools": []gin.H{
+			{
+				"name":        "sample_intent_search",
+				"description": "按受控意图关键词检索 L0 示例短链，返回 sample:true 的示例数据",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"intent": map[string]any{"type": "string", "description": "示例关键词，如 campaign/docs/release"},
+					},
+					"additionalProperties": false,
+				},
+			},
+		},
+	})
+}
+
+// GuestToolCall handles only the controlled sample_intent_search tool.
+func (ctrl *Controller) GuestToolCall(c *gin.Context) {
+	var req struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.Name != "sample_intent_search" {
+		writeSampleError(c, http.StatusBadRequest, "unknown guest tool")
+		return
+	}
+	intent, _ := req.Arguments["intent"].(string)
+	host := ctrl.cfg.SampleDomain
+	if host == "" {
+		host = "example.invalid"
+	}
+	all := []sampleLink{
+		{Code: "demo0a", Title: "示例：活动落地页", OriginalUrl: "https://" + host + "/campaign", Domain: host, Sample: true},
+		{Code: "demo0b", Title: "示例：文档导航", OriginalUrl: "https://" + host + "/docs", Domain: host, Sample: true},
+		{Code: "demo0c", Title: "示例：产品发布", OriginalUrl: "https://" + host + "/release", Domain: host, Sample: true},
+	}
+	matches := make([]sampleLink, 0)
+	for _, item := range all {
+		if intent == "" || strings.Contains(strings.ToLower(item.Title+item.OriginalUrl), strings.ToLower(intent)) {
+			matches = append(matches, item)
+		}
+	}
+	writeSample(c, gin.H{
+		"mode": "rule", "notice": "L0 示例工具调用，未触达真实业务库",
+		"matches": matches, "count": len(matches),
+	})
+}
