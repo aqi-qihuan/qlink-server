@@ -20,7 +20,11 @@ func parseAllowedOrigins(raw string) map[string]struct{} {
 			continue
 		}
 		u, err := url.Parse(o)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+		loopback := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"
+		// Production origins must be HTTPS; plain HTTP is only permitted for
+		// local loopback development to prevent downgrade / mixed-content CORS.
+		validScheme := u.Scheme == "https" || (u.Scheme == "http" && loopback)
+		if err != nil || !validScheme ||
 			u.Host == "" || u.User != nil || u.Path != "" ||
 			u.RawQuery != "" || u.Fragment != "" {
 			continue
@@ -47,7 +51,7 @@ func CorsMiddleware() gin.HandlerFunc {
 			c.Header("Vary", "Origin")
 		}
 		if ok {
-			c.Header("Access-Control-Allow-Origin", origin)
+			c.Header("Access-Control-Allow-Origin", origin) // allowed[origin] verified above; no wildcard or credentials
 			// Browser clients never need internal rpc-token or Authorization
 			// bearer credentials; keep the preflight surface minimal.
 			c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")

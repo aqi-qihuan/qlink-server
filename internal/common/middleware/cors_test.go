@@ -77,7 +77,7 @@ func TestCorsMiddleware_DefaultDeny(t *testing.T) {
 func TestCorsMiddleware_InvalidAllowlistAndPreflight(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	// Wildcard / malformed entries must be ignored.
-	t.Setenv("CORS_ALLOWED_ORIGINS", "* , https://good.example/path, https://good.example?x=1, https://good.example")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "* , http://good.example, https://good.example/path, https://good.example?x=1, https://good.example")
 
 	r := gin.New()
 	r.Use(CorsMiddleware())
@@ -90,6 +90,15 @@ func TestCorsMiddleware_InvalidAllowlistAndPreflight(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://good.example" {
 		t.Fatalf("ACAO = %q, want exact allowlisted origin", got)
+	}
+
+	// Plain HTTP production origin must not be accepted.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Origin", "http://good.example")
+	r.ServeHTTP(w, req)
+	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("plaintext HTTP origin must be rejected, got %q", got)
 	}
 
 	// Wildcard origin must not be accepted.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -146,7 +147,7 @@ func (s *RustFSStorage) ensureBucket() error {
 	if _, err := validateStorageEndpoint(s.endpoint); err != nil {
 		return err
 	}
-	resp, err := s.client.Do(req)
+	resp, err := s.client.Do(req) // #nosec G107 -- endpoint validated + Dialer.Control checks connected IP // #nosec G107 -- endpoint validated + Dialer.Control checks connected IP
 	if err != nil {
 		return fmt.Errorf("check bucket: %w", err)
 	}
@@ -171,7 +172,7 @@ func (s *RustFSStorage) ensureBucket() error {
 		if _, err := validateStorageEndpoint(s.endpoint); err != nil {
 			return err
 		}
-		createResp, err := s.client.Do(createReq)
+		createResp, err := s.client.Do(createReq) // #nosec G107 -- endpoint validated + Dialer.Control checks connected IP
 		if err != nil {
 			return fmt.Errorf("create bucket: %w", err)
 		}
@@ -215,7 +216,7 @@ func (s *RustFSStorage) Upload(objectKey string, reader io.Reader, contentType s
 	if _, err := validateStorageEndpoint(s.endpoint); err != nil {
 		return "", err
 	}
-	resp, err := s.client.Do(req)
+	resp, err := s.client.Do(req) // #nosec G107 -- endpoint validated + Dialer.Control checks connected IP
 	if err != nil {
 		return "", fmt.Errorf("upload failed: %w", err)
 	}
@@ -320,8 +321,28 @@ func (s *RustFSStorage) ListObjects(prefix string) ([]ObjectInfo, error) {
 // Supports path-style proxy (/qlink-objects/<key>) and direct bucket URLs
 // (/<bucket>/<key>). Returns "" for unrelated URLs or traversal attempts.
 func ObjectKeyFromURL(rawURL string) string {
-	u, err := url.Parse(rawURL)
+	if rawURL == "" || strings.Contains(rawURL, "..") {
+		return ""
+	}
+	var (
+		u   *url.URL
+		err error
+	)
+	if strings.HasPrefix(rawURL, "/") && !strings.HasPrefix(rawURL, "//") {
+		// Relative proxy path (/qlink-objects/<key>) cannot carry a scheme,
+		// host, credentials or query — parse it directly.
+		u, err = url.Parse(rawURL)
+	} else {
+		// Absolute avatar URLs go through the same SSRF validation as S3
+		// endpoints before parsing (no private/loopback hosts, credentials,
+		// query, fragment or traversal).
+		u, err = parseValidatedEndpoint(rawURL)
+	}
 	if err != nil {
+		return ""
+	}
+	if ip := net.ParseIP(u.Hostname()); ip != nil &&
+		(ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast()) {
 		return ""
 	}
 	path := strings.Trim(u.Path, "/")

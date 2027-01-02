@@ -127,3 +127,23 @@ func TestHTTPClientSSRFGuard(t *testing.T) {
 		t.Fatalf("expected 302 without following redirect, got %d (redirected=%v)", resp.StatusCode, redirected)
 	}
 }
+
+func TestObjectKeyFromURLRejectsUntrustedHosts(t *testing.T) {
+	if got := ObjectKeyFromURL("/qlink-objects/user/a.png"); got != "user/a.png" {
+		t.Fatalf("relative proxy path = %q", got)
+	}
+	if got := ObjectKeyFromURL("https://aqi125.cn/qlink-objects/user/b.png"); got != "user/b.png" {
+		t.Fatalf("public absolute URL = %q", got)
+	}
+	for _, bad := range []string{
+		"http://127.0.0.1:9000/qlink-objects/user/c.png",
+		"http://169.254.169.254/qlink-objects/user/c.png",
+		"https://user:pass@aqi125.cn/qlink-objects/user/c.png",
+		"/qlink-objects/../etc/passwd",
+		"//evil.example/qlink-objects/user/c.png",
+	} {
+		if got := ObjectKeyFromURL(bad); got != "" {
+			t.Fatalf("should reject %q, got %q", bad, got)
+		}
+	}
+}
