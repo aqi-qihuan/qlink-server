@@ -345,6 +345,29 @@ func (ctrl *ShortLinkController) Del(c *gin.Context) {
 	}
 }
 
+// updateEventContent builds the RabbitMQ update payload. The consumer
+// unmarshals it into ShortLinkUpdateRequest where the row id tag is
+// "mappingId"; keep both "id" and "mappingId" so C-side and B-side updates
+// agree (missing mappingId made B-side rows=0 and title/url edits vanish).
+func updateEventContent(req request.ShortLinkUpdateRequest, accountNo int64) map[string]any {
+	return map[string]any{
+		"id":            int64(req.ID),
+		"mappingId":     int64(req.ID),
+		"groupId":       int64(req.GroupID),
+		"title":         req.Title,
+		"originalUrl":   req.OriginalUrl,
+		"domain":        req.Domain,
+		"code":          req.Code,
+		"expired":       req.Expired,
+		"password":      req.Password,
+		"passwordHint":  req.PasswordHint,
+		"clearPassword": req.ClearPassword,
+		"clearExpired":  req.ClearExpired,
+		"clearDomain":   req.ClearDomain,
+		"accountNo":     accountNo,
+	}
+}
+
 // Update handles POST /api/link/v1/update.
 func (ctrl *ShortLinkController) Update(c *gin.Context) {
 	loginUser := interceptor.GetLoginUser(c)
@@ -393,21 +416,7 @@ func (ctrl *ShortLinkController) Update(c *gin.Context) {
 		BizId:            fmt.Sprintf("%d", util.GenerateSnowflakeID()),
 		AccountNo:        loginUser.AccountNo,
 	}
-	content, _ := json.Marshal(map[string]any{
-		"id":            int64(req.ID),
-		"groupId":       int64(req.GroupID),
-		"title":         req.Title,
-		"originalUrl":   req.OriginalUrl,
-		"domain":        req.Domain,
-		"code":          req.Code,
-		"expired":       req.Expired,
-		"password":      req.Password,
-		"passwordHint":  req.PasswordHint,
-		"clearPassword": req.ClearPassword,
-		"clearExpired":  req.ClearExpired,
-		"clearDomain":   req.ClearDomain,
-		"accountNo":     loginUser.AccountNo,
-	})
+	content, _ := json.Marshal(updateEventContent(req, loginUser.AccountNo))
 	eventMsg.Content = string(content)
 
 	if err := ctrl.rmq.PublishJSON("short_link.event.exchange",
