@@ -16,17 +16,27 @@ import (
 	"time"
 )
 
+// parseValidatedEndpoint validates the untrusted endpoint first and returns the
+// already-parsed URL, so request builders never call url.Parse on raw input.
+func parseValidatedEndpoint(raw string) (*url.URL, error) {
+	validated, err := validateStorageEndpoint(raw)
+	if err != nil {
+		return nil, err
+	}
+	u, err := url.Parse(validated)
+	if err != nil {
+		return nil, fmt.Errorf("parse validated url: %w", err)
+	}
+	return u, nil
+}
+
 // newS3Request creates an HTTP request with AWS S3 Signature V4.
 // Minimal S3 implementation used for RustFS (bucket-level operations use an
 // empty objectKey, e.g. HEAD/PUT /<bucket>).
 func newS3Request(method, rawURL string, body []byte, bucket, objectKey, accessKey, secretKey, contentType string) (*http.Request, error) {
-	rawURL, err := validateStorageEndpoint(rawURL)
+	u, err := parseValidatedEndpoint(rawURL)
 	if err != nil {
 		return nil, err
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return nil, fmt.Errorf("parse url: %w", err)
 	}
 	// Encode each object-key segment individually, preserving '/'
 	objectPath := ""
@@ -115,13 +125,9 @@ func newS3Request(method, rawURL string, body []byte, bucket, objectKey, accessK
 // query string (needed for ListObjectsV2: list-type=2&prefix=...).
 // query must already be URL-encoded and sorted as required by SigV4.
 func newS3RequestWithQuery(method, rawURL string, body []byte, bucket, accessKey, secretKey string, query url.Values) (*http.Request, error) {
-	rawURL, err := validateStorageEndpoint(rawURL)
+	u, err := parseValidatedEndpoint(rawURL)
 	if err != nil {
 		return nil, err
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return nil, fmt.Errorf("parse url: %w", err)
 	}
 	u.Path = "/" + bucket
 	u.RawPath = ""

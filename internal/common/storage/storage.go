@@ -142,6 +142,10 @@ func (s *RustFSStorage) ensureBucket() error {
 	if err != nil {
 		return fmt.Errorf("build bucket check request: %w", err)
 	}
+	// Defense-in-depth: re-validate endpoint immediately before the network sink.
+	if _, err := validateStorageEndpoint(s.endpoint); err != nil {
+		return err
+	}
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("check bucket: %w", err)
@@ -162,6 +166,10 @@ func (s *RustFSStorage) ensureBucket() error {
 		createReq, err := newS3Request(http.MethodPut, s.endpoint, nil, s.bucket, "", s.accessKey, s.secretKey, "")
 		if err != nil {
 			return fmt.Errorf("build create bucket request: %w", err)
+		}
+		// Defense-in-depth: re-validate endpoint immediately before the network sink.
+		if _, err := validateStorageEndpoint(s.endpoint); err != nil {
+			return err
 		}
 		createResp, err := s.client.Do(createReq)
 		if err != nil {
@@ -203,6 +211,10 @@ func (s *RustFSStorage) Upload(objectKey string, reader io.Reader, contentType s
 	if err != nil {
 		return "", fmt.Errorf("build upload request: %w", err)
 	}
+	// Defense-in-depth: re-validate endpoint immediately before the network sink.
+	if _, err := validateStorageEndpoint(s.endpoint); err != nil {
+		return "", err
+	}
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("upload failed: %w", err)
@@ -223,6 +235,10 @@ func (s *RustFSStorage) Delete(objectKey string) error {
 	req, err := newS3Request(http.MethodDelete, s.endpoint, nil, s.bucket, objectKey, s.accessKey, s.secretKey, "")
 	if err != nil {
 		return fmt.Errorf("build delete request: %w", err)
+	}
+	// Defense-in-depth: re-validate endpoint immediately before the network sink.
+	if _, err := validateStorageEndpoint(s.endpoint); err != nil {
+		return err
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
@@ -268,6 +284,10 @@ func (s *RustFSStorage) ListObjects(prefix string) ([]ObjectInfo, error) {
 		req, err := newS3RequestWithQuery(http.MethodGet, s.endpoint, nil, s.bucket, s.accessKey, s.secretKey, q)
 		if err != nil {
 			return nil, fmt.Errorf("build list request: %w", err)
+		}
+		// Defense-in-depth: re-validate endpoint immediately before the network sink.
+		if _, err := validateStorageEndpoint(s.endpoint); err != nil {
+			return nil, err
 		}
 		resp, err := s.client.Do(req)
 		if err != nil {
