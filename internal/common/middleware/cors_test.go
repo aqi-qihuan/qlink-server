@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -33,6 +34,12 @@ func TestCorsMiddleware_AllowlistOnly(t *testing.T) {
 		}
 		if got := w.Header().Get("Access-Control-Allow-Credentials"); got != "" {
 			t.Fatalf("Access-Control-Allow-Credentials must not be set, got %q", got)
+		}
+		if got := w.Header().Get("Access-Control-Allow-Headers"); strings.Contains(got, "rpc-token") || strings.Contains(got, "Authorization") {
+			t.Fatalf("internal auth headers must not be exposed via CORS: %q", got)
+		}
+		if got := w.Header().Get("Access-Control-Allow-Methods"); strings.Contains(got, "PATCH") {
+			t.Fatalf("unused PATCH method must not be allowed: %q", got)
 		}
 		if got := w.Header().Get("Vary"); got != "Origin" {
 			t.Fatalf("Vary = %q, want Origin", got)
@@ -101,5 +108,40 @@ func TestCorsMiddleware_InvalidAllowlistAndPreflight(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("OPTIONS from disallowed origin = %d, want 403", w.Code)
+	}
+}
+
+// Negative fixtures intentionally use a non-allowlisted origin ("evil.example")
+// to assert that CORS headers are never emitted and cross-origin writes fail.
+func TestCorsMiddleware_MutatingRequestGuard(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://good.example")
+
+	r := gin.New()
+	r.Use(CorsMiddleware())
+	r.POST("/submit", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+
+	do := func(origin, host, proto string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://"+host+"/submit", nil)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if proto != "" {
+			req.Header.Set("X-Forwarded-Proto", proto)
+		}
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	if w := do("https://evil.example", "link.aqi125.cn", "https"); w.Code != http.StatusForbidden {
+		t.Fatalf("disallowed cross-origin POST = %d, want 403", w.Code)
+	}
+	if w := do("https://good.example", "link.aqi125.cn", "https"); w.Code != http.StatusOK ||
+		w.Header().Get("Access-Control-Allow-Origin") != "https://good.example" {
+		t.Fatalf("allowlisted POST failed: %d %v", w.Code, w.Header())
+	}
+	if w := do("https://link.aqi125.cn", "link.aqi125.cn", "https"); w.Code != http.StatusOK {
+		t.Fatalf("same-origin POST must work without allowlist: %d", w.Code)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -227,7 +228,23 @@ func allowedStorageIP(ip net.IP, allowLoopback bool) bool {
 // httpClient returns a hardened S3 client. allowLoopback is true only for
 // httptest-based unit tests; production must pass false.
 func httpClient(allowLoopback bool) *http.Client {
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	// Control runs on the actual connected socket address, i.e. after DNS
+	// resolution. This closes the private-DNS / DNS-rebinding gap where a
+	// hostname passes endpoint validation but resolves to 127.0.0.1 or a
+	// link-local metadata address.
+	dialer := &net.Dialer{
+		Timeout: 10 * time.Second,
+		Control: func(network, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			if ip := net.ParseIP(host); ip != nil && !allowedStorageIP(ip, allowLoopback) {
+				return fmt.Errorf("blocked storage endpoint IP: %s", ip)
+			}
+			return nil
+		},
+	}
 	return &http.Client{
 		Timeout: 30 * time.Second,
 		// S3 APIs never legitimately redirect. Following a 3xx would let a

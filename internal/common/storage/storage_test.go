@@ -106,6 +106,11 @@ func TestHTTPClientSSRFGuard(t *testing.T) {
 	if _, err := client.Get("http://127.0.0.1:1/"); err == nil {
 		t.Fatal("expected loopback dial to be blocked")
 	}
+	// Hostname form: passes endpoint validation (not an IP literal) but DNS
+	// resolves to loopback; the socket Control hook must still block it.
+	if _, err := client.Get("http://localhost:1/"); err == nil {
+		t.Fatal("expected localhost DNS resolution to be blocked")
+	}
 
 	redirected := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

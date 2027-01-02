@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -41,24 +42,61 @@ func CorsMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		origin := c.Request.Header.Get("Origin")
 		_, ok := allowed[origin]
+		sameOrigin := isSameOrigin(c, origin)
 		if origin != "" {
 			c.Header("Vary", "Origin")
 		}
 		if ok {
 			c.Header("Access-Control-Allow-Origin", origin)
-			c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH")
-			c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, token, request-token, rpc-token, X-Requested-With")
+			// Browser clients never need internal rpc-token or Authorization
+			// bearer credentials; keep the preflight surface minimal.
+			c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			c.Header("Access-Control-Allow-Headers", "Content-Type, token, request-token, X-Requested-With")
 			c.Header("Access-Control-Max-Age", "86400")
 		}
 
 		if c.Request.Method == "OPTIONS" {
-			if origin != "" && !ok {
+			if origin != "" && !ok && !sameOrigin {
 				c.AbortWithStatus(403)
 				return
 			}
 			c.AbortWithStatus(204)
 			return
 		}
+		// Simple (non-preflighted) cross-origin writes such as POST with
+		// text/plain bypass CORS preflight; reject them unless the origin is
+		// explicitly allowlisted or same-origin. Same-origin needs no CORS
+		// headers and remains unaffected.
+		if origin != "" && !ok && !sameOrigin && isMutatingMethod(c.Request.Method) {
+			c.AbortWithStatus(403)
+			return
+		}
 		c.Next()
+	}
+}
+
+func isSameOrigin(c *gin.Context, origin string) bool {
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || !strings.EqualFold(u.Host, c.Request.Host) {
+		return false
+	}
+	scheme := u.Scheme
+	if proto := c.GetHeader("X-Forwarded-Proto"); proto != "" {
+		scheme = strings.TrimSpace(strings.Split(proto, ",")[0])
+	} else if c.Request.TLS != nil {
+		scheme = "https"
+	}
+	return strings.EqualFold(scheme, u.Scheme)
+}
+
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch:
+		return true
+	default:
+		return false
 	}
 }
